@@ -4,8 +4,10 @@
 pub(crate) mod android;
 #[cfg(target_vendor = "apple")]
 mod apple;
-#[cfg(all(unix, not(any(target_vendor = "apple", target_os = "android"))))]
+#[cfg(all(unix, not(any(target_vendor = "apple", target_os = "android", target_env = "ohos"))))]
 mod linux;
+#[cfg(target_env = "ohos")]
+pub(crate) mod ohos;
 mod time;
 #[cfg(target_arch = "wasm32")]
 pub(crate) mod web;
@@ -15,7 +17,7 @@ mod windows;
 pub(crate) use time::Instant;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use time::local_date;
-#[cfg(all(unix, not(any(target_vendor = "apple", target_os = "android"))))]
+#[cfg(all(unix, not(any(target_vendor = "apple", target_os = "android", target_env = "ohos"))))]
 pub(crate) use time::user_id;
 #[cfg(target_arch = "wasm32")]
 pub(crate) use web::local_date;
@@ -25,8 +27,10 @@ pub(crate) use web::local_date;
 use android::{clipboard_text as system_text, set_clipboard_text as set_system_text};
 #[cfg(target_vendor = "apple")]
 use apple::{clipboard_text as system_text, set_clipboard_text as set_system_text};
-#[cfg(all(unix, not(any(target_vendor = "apple", target_os = "android"))))]
+#[cfg(all(unix, not(any(target_vendor = "apple", target_os = "android", target_env = "ohos"))))]
 use linux::{set_text as set_system_text, text as system_text};
+#[cfg(target_env = "ohos")]
+use ohos::{clipboard_text as system_text, set_clipboard_text as set_system_text};
 #[cfg(target_arch = "wasm32")]
 use web::{clipboard_text as system_text, set_clipboard_text as set_system_text};
 #[cfg(windows)]
@@ -83,9 +87,9 @@ pub(crate) fn show_file_dialog(window: &Window, dialog: FileDialog, done: Done) 
     apple::show_file_dialog(dialog, done);
     #[cfg(windows)]
     windows::show_file_dialog(window, dialog, done);
-    #[cfg(all(unix, not(any(target_vendor = "apple", target_os = "android"))))]
+    #[cfg(all(unix, not(any(target_vendor = "apple", target_os = "android", target_env = "ohos"))))]
     linux::show_file_dialog(dialog, done);
-    #[cfg(any(target_os = "ios", target_os = "android", target_arch = "wasm32"))]
+    #[cfg(any(target_os = "ios", target_os = "android", target_env = "ohos", target_arch = "wasm32"))]
     done(None);
 }
 
@@ -96,7 +100,7 @@ pub(crate) fn system_dark(window: &Window) -> bool {
         android::night_mode()
     }
     // winit does not know it on X11, and on Wayland only what the app set: ask the portal.
-    #[cfg(all(unix, not(any(target_vendor = "apple", target_os = "android"))))]
+    #[cfg(all(unix, not(any(target_vendor = "apple", target_os = "android", target_env = "ohos"))))]
     {
         let asked = linux::appearance::dark();
         asked.unwrap_or_else(|| window.theme() == Some(winit::window::Theme::Dark))
@@ -107,8 +111,8 @@ pub(crate) fn system_dark(window: &Window) -> bool {
         let _ = window;
         windows::appearance::dark()
     }
-    // In a browser winit reads `prefers-color-scheme`.
-    #[cfg(any(target_vendor = "apple", target_arch = "wasm32"))]
+    // Apple, OpenHarmony and the browser report appearance through `window.theme()`.
+    #[cfg(any(target_vendor = "apple", target_env = "ohos", target_arch = "wasm32"))]
     {
         window.theme() == Some(winit::window::Theme::Dark)
     }
@@ -117,7 +121,7 @@ pub(crate) fn system_dark(window: &Window) -> bool {
 /// Appearance known without a window: the desktop portal on Linux and other Unix desktops, and
 /// the registry on Windows.
 pub(crate) fn system_dark_hint() -> Option<bool> {
-    #[cfg(all(unix, not(any(target_vendor = "apple", target_os = "android"))))]
+    #[cfg(all(unix, not(any(target_vendor = "apple", target_os = "android", target_env = "ohos"))))]
     {
         linux::appearance::dark()
     }
@@ -127,7 +131,7 @@ pub(crate) fn system_dark_hint() -> Option<bool> {
     }
     #[cfg(not(any(
         windows,
-        all(unix, not(any(target_vendor = "apple", target_os = "android")))
+        all(unix, not(any(target_vendor = "apple", target_os = "android", target_env = "ohos")))
     )))]
     {
         None
@@ -139,12 +143,12 @@ pub(crate) fn system_dark_hint() -> Option<bool> {
 #[cfg_attr(
     not(any(
         windows,
-        all(unix, not(any(target_vendor = "apple", target_os = "android")))
+        all(unix, not(any(target_vendor = "apple", target_os = "android", target_env = "ohos")))
     )),
     allow(unused_variables)
 )]
 pub(crate) fn watch_appearance(changed: impl Fn() + Send + 'static) {
-    #[cfg(all(unix, not(any(target_vendor = "apple", target_os = "android"))))]
+    #[cfg(all(unix, not(any(target_vendor = "apple", target_os = "android", target_env = "ohos"))))]
     linux::appearance::watch(changed);
     #[cfg(windows)]
     windows::appearance::watch(changed);
@@ -247,7 +251,8 @@ pub(crate) fn shortcut_key(event: &winit::event::KeyEvent) -> Option<char> {
 }
 
 /// The surface is destroyed on suspend: release and rebuild the window and renderer.
-pub(crate) const SURFACE_LOST_ON_SUSPEND: bool = cfg!(target_os = "android");
+pub(crate) const SURFACE_LOST_ON_SUSPEND: bool =
+    cfg!(any(target_os = "android", target_env = "ohos"));
 
 /// The first frame can be drawn without waiting for a redraw request.
 ///
@@ -255,7 +260,8 @@ pub(crate) const SURFACE_LOST_ON_SUSPEND: bool = cfg!(target_os = "android");
 pub(crate) const DRAW_ON_CREATE: bool = cfg!(any(target_os = "macos", target_os = "windows"));
 
 /// Windows fill the screen and need safe area insets.
-pub(crate) const MOBILE: bool = cfg!(any(target_os = "ios", target_os = "android"));
+pub(crate) const MOBILE: bool =
+    cfg!(any(target_os = "ios", target_os = "android", target_env = "ohos"));
 
 /// Platform features of one window.
 pub(crate) struct Native {

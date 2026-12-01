@@ -22,7 +22,6 @@ unicode-bidi.workspace = true
 sys-locale.workspace = true
 # Accessibility.
 accesskit.workspace = true
-accesskit_winit.workspace = true
 png = { workspace = true, optional = true }
 zune-jpeg = { workspace = true, optional = true }
 icu_segmenter = { workspace = true, optional = true }
@@ -77,7 +76,13 @@ windows-sys = { workspace = true, features = [
 [target.'cfg(target_os = "android")'.dependencies]
 jni.workspace = true
 
-[target.'cfg(all(unix, not(any(target_vendor = "apple", target_os = "android"))))'.dependencies]
+[target.'cfg(not(target_env = "ohos"))'.dependencies]
+accesskit_winit.workspace = true
+
+[target.'cfg(target_env = "ohos")'.dependencies]
+accesskit_winit = { workspace = true, default-features = false, features = ["rwh_06"] }
+
+[target.'cfg(all(unix, not(any(target_vendor = "apple", target_os = "android", target_env = "ohos"))))'.dependencies]
 x11rb.workspace = true
 
 # The browser: the page's canvas, clock, clipboard and console.

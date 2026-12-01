@@ -138,6 +138,8 @@ pub use accesskit;
 pub use action::{Action, Keymap, KeymapProblem};
 #[cfg(target_os = "android")]
 pub use app::AndroidApp;
+#[cfg(target_env = "ohos")]
+pub use app::OpenHarmonyApp;
 pub use app::{App, Appearance, Error, Options, Waker, run};
 pub use context::{Context, FrameOutput};
 pub use cpui_render::{

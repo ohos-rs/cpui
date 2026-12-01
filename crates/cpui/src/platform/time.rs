@@ -49,7 +49,7 @@ pub(crate) fn local_date() -> (i32, u8, u8) {
     crate::date::utc_date(now.map_or(0, |d| d.as_secs() as i64))
 }
 
-#[cfg(all(unix, not(any(target_vendor = "apple", target_os = "android"))))]
+#[cfg(all(unix, not(any(target_vendor = "apple", target_os = "android", target_env = "ohos"))))]
 pub(crate) fn user_id() -> u32 {
     // SAFETY: `getuid` takes no arguments and always succeeds.
     unsafe { libc::getuid() }

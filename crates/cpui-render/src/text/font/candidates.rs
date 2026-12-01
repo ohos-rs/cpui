@@ -8,6 +8,7 @@ use crate::text::font_path::FontFile;
 
 mod android;
 mod apple;
+mod ohos;
 mod unix;
 mod web;
 mod windows;
@@ -41,6 +42,7 @@ impl Candidates {
             Platform::Apple => apple::defaults(),
             Platform::Windows => windows::defaults(),
             Platform::Android => android::defaults(),
+            Platform::Ohos => ohos::defaults(),
             Platform::Unix => unix::defaults((!mono.is_empty(), !ui.is_empty()), language),
         };
         found.mono.splice(0..0, mono.iter().cloned());
@@ -57,6 +59,7 @@ enum Platform {
     Apple,
     Windows,
     Android,
+    Ohos,
     Unix,
 }
 
@@ -69,6 +72,8 @@ impl Platform {
         Platform::Windows
     } else if cfg!(target_os = "android") {
         Platform::Android
+    } else if cfg!(target_env = "ohos") {
+        Platform::Ohos
     } else {
         Platform::Unix
     };
@@ -90,6 +95,7 @@ pub(crate) fn generic_fonts(family: GenericFamily) -> &'static [&'static str] {
     let fonts = match Platform::CURRENT {
         Platform::Apple => apple::GENERIC,
         Platform::Windows => windows::GENERIC,
+        Platform::Ohos => ohos::GENERIC,
         Platform::Web | Platform::Android | Platform::Unix => unix::GENERIC,
     };
     match family {
@@ -113,6 +119,7 @@ pub(crate) fn font_for_char(c: char) -> Option<FontFile> {
         Platform::Apple => apple::font_for_char(c),
         Platform::Windows => windows::font_for_char(c),
         Platform::Android => android::font_for_char(c),
+        Platform::Ohos => ohos::font_for_char(c),
         Platform::Web | Platform::Unix => unix::font_for_char(c),
     }
 }

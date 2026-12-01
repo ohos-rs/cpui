@@ -551,7 +551,7 @@ impl std::error::Error for Error {}
 ///     cpui::run(Options::new("Hello").size(480, 320), Hello)
 /// }
 /// ```
-#[cfg(not(target_os = "android"))]
+#[cfg(not(any(target_os = "android", target_env = "ohos")))]
 pub fn run(options: Options, app: impl App) -> Result<(), Error> {
     let event_loop = EventLoop::<runner::Event>::with_user_event()
         .build()
@@ -600,7 +600,29 @@ pub fn run(android: AndroidApp, options: Options, app: impl App) -> Result<(), E
     drive(event_loop, options, app)
 }
 
-#[cfg(not(target_arch = "wasm32"))]
+/// The OpenHarmony application handle.
+#[cfg(target_env = "ohos")]
+pub use winit::platform::ohos::ability::OpenHarmonyApp;
+
+/// Runs `app` on OpenHarmony until the ability ends.
+///
+/// `ohos` comes from the `#[ability]` entry point. Suspending releases the window but keeps
+/// interface state.
+///
+/// # Errors
+///
+/// If the event loop cannot be created or registered on the ability.
+#[cfg(target_env = "ohos")]
+pub fn run(ohos: OpenHarmonyApp, options: Options, app: impl App) -> Result<(), Error> {
+    use winit::platform::ohos::EventLoopBuilderExtOpenHarmony;
+    let event_loop = EventLoop::<runner::Event>::with_user_event()
+        .with_openharmony_app(ohos)
+        .build()
+        .map_err(|e| Error(e.to_string()))?;
+    drive(event_loop, options, app)
+}
+
+#[cfg(not(any(target_arch = "wasm32", target_env = "ohos")))]
 fn drive(
     event_loop: EventLoop<runner::Event>,
     options: Options,
@@ -609,6 +631,19 @@ fn drive(
     let mut runner = Runner::new(options, app, event_loop.create_proxy());
     event_loop.run_app(&mut runner).map_err(|e| Error(e.to_string()))?;
     runner.error.map_or(Ok(()), Err)
+}
+
+/// OpenHarmony owns the event loop on the ArkTS UI thread: `run_app` registers callbacks and
+/// returns immediately, so `Runner` must stay alive on the heap for the ability's lifetime.
+#[cfg(target_env = "ohos")]
+fn drive(
+    event_loop: EventLoop<runner::Event>,
+    options: Options,
+    app: impl App,
+) -> Result<(), Error> {
+    let runner = Box::leak(Box::new(Runner::new(options, app, event_loop.create_proxy())));
+    event_loop.run_app(runner).map_err(|e| Error(e.to_string()))?;
+    Ok(())
 }
 
 /// The browser owns the event loop, so this returns once the app is scheduled.

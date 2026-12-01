@@ -335,7 +335,7 @@ fn font_dirs() -> Vec<PathBuf> {
         }
         return dirs;
     }
-    if cfg!(target_os = "android") {
+    if cfg!(any(target_os = "android", target_env = "ohos")) {
         return vec![PathBuf::from("/system/fonts")];
     }
     // `/usr/share/fonts` covers `truetype` and other subdirectories.

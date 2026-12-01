@@ -1,0 +1,5 @@
+{
+  "name": "libcpui_gallery.so",
+  "version": "0.1.2",
+  "types": "./Index.d.ts"
+}

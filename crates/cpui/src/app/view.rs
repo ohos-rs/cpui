@@ -255,6 +255,8 @@ impl View {
         if self.minimized {
             return None;
         }
+        #[cfg(target_env = "ohos")]
+        self.sync_insets();
         let View { ctx, surface, .. } = self;
         let surface = surface.as_mut()?;
         if startup {
@@ -423,7 +425,9 @@ impl View {
         let px = |v: i64| (v.max(0) as f64 / scale) as f32;
         #[cfg(target_os = "android")]
         let sides = platform::android::insets().map(|s| s.map(i64::from));
-        #[cfg(not(target_os = "android"))]
+        #[cfg(target_env = "ohos")]
+        let sides = platform::ohos::insets(window);
+        #[cfg(not(any(target_os = "android", target_env = "ohos")))]
         let sides = (window.inner_position().ok()).zip(window.outer_position().ok()).map(
             |(inner, outer)| {
                 let (size, full) = (window.inner_size(), window.outer_size());
@@ -586,7 +590,9 @@ impl View {
                 // On gaining focus winit reports keys still held as presses (Windows, X11), before
                 // their modifiers: the Enter that closed a file dialog would act again, and the W
                 // of the Ctrl + W that closed another window would be typed.
-                if event.state == ElementState::Pressed && !is_synthetic {
+                if event.state == ElementState::Pressed
+                    && (!is_synthetic || cfg!(target_env = "ohos"))
+                {
                     self.key(&event);
                     self.touched = true;
                     self.redraw();
@@ -605,7 +611,24 @@ impl View {
                     Ime::Disabled => self.ctx.input.preedit.clear(),
                     // The IME starts, for a composition or on focus: place the candidates again,
                     // as another window may have moved them.
-                    Ime::Enabled => self.ime_area = None,
+                    Ime::Enabled => {
+                        self.ime_area = None;
+                        #[cfg(target_env = "ohos")]
+                        if let Some(window) = self.window() {
+                            use winit::platform::ohos::{ImeEdit, WindowExtOpenHarmony};
+                            for edit in window.take_ime_edits() {
+                                if let ImeEdit::DeleteSurrounding { before, after } = edit {
+                                    for _ in 0..before {
+                                        self.ctx.input.keys.push(Key::Backspace);
+                                    }
+                                    for _ in 0..after {
+                                        self.ctx.input.keys.push(Key::Delete);
+                                    }
+                                    self.touched = true;
+                                }
+                            }
+                        }
+                    }
                 }
                 self.redraw();
             }
@@ -752,9 +775,9 @@ impl View {
                 at(time);
             }
         }
-        // A browser draws a requested redraw with its next frame, in step with the display; a
-        // timer there would only add its wait to the frame's.
-        #[cfg(target_arch = "wasm32")]
+        // A browser and OpenHarmony draw a requested redraw with the next VSync, in step with the
+        // display; a timer there would only add its wait to the frame's.
+        #[cfg(any(target_arch = "wasm32", target_env = "ohos"))]
         if self.animating {
             self.redraw();
             return wake;
