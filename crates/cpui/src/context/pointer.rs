@@ -78,6 +78,11 @@ impl Context {
         self.inertia.target()
     }
 
+    /// Stops an active fling on touch down and returns whether one was running.
+    pub(crate) fn catch_fling(&mut self) -> bool {
+        self.inertia.catch()
+    }
+
     /// `top` is the topmost widget under the pointer and its layer.
     pub(super) fn route_scroll(&mut self, top: Option<(Id, u16)>, now: Instant) {
         let (mut dx, mut dy) = (self.input.scroll_x, self.input.scroll);

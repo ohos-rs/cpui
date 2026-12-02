@@ -19,10 +19,13 @@ struct Finger {
     last: (f32, f32),
     since: Instant,
     dragging: bool,
-    /// On a widget that handles drags: no scrolling and no long press.
+    /// On a widget that handles drags: press arrives on touch down, with no scrolling or long
+    /// press.
     grabbed: bool,
     /// Long press fired.
     held: bool,
+    /// Touch down stopped an active fling: lifting without dragging is not a tap.
+    caught: bool,
 }
 
 /// Only the first finger is tracked.
@@ -36,16 +39,26 @@ impl Touch {
         if self.finger.is_some() {
             return;
         }
+        ctx.input.pointer = Some(at);
+        let grabbed = ctx.pointer_grabbed();
+        let caught = ctx.catch_fling();
         let input = &mut ctx.input;
-        (input.pointer, input.pressed, input.down) = (Some(at), true, true);
+        input.down = true;
+        // Drag-grabbing widgets (sliders, scrollbar thumbs, selection handles) receive the press
+        // on touch down; other widgets receive it on lift once a tap is distinguished from a
+        // scroll drag or long press, so scrolling from an input never focuses it.
+        if grabbed {
+            input.pressed = true;
+        }
         self.finger = Some(Finger {
             id,
             start: at,
             last: at,
             since: now,
             dragging: false,
-            grabbed: ctx.pointer_grabbed(),
+            grabbed,
             held: false,
+            caught,
         });
     }
 
@@ -79,8 +92,10 @@ impl Touch {
         let Some(finger) = self.finger.filter(|f| f.id == id) else {
             return false;
         };
-        if cancelled || finger.dragging || finger.held {
+        if cancelled || finger.dragging || finger.held || finger.caught {
             input.cancel = true;
+        } else if !finger.grabbed {
+            input.pressed = true;
         }
         (input.pointer, input.released, input.down) = (Some(at), true, false);
         self.finger = None;
@@ -92,7 +107,7 @@ impl Touch {
         let Some(finger) = self.finger.as_mut() else {
             return (false, None);
         };
-        if finger.dragging || finger.grabbed || finger.held {
+        if finger.dragging || finger.grabbed || finger.held || finger.caught {
             return (false, None);
         }
         let due = finger.since + LONG_PRESS;

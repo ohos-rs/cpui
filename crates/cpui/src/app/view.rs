@@ -274,6 +274,7 @@ impl View {
         }
         #[cfg(target_arch = "wasm32")]
         let started = Instant::now();
+        let tapped = self.lifted && ctx.input.pressed && !ctx.input.cancel;
         let mut output = ctx.draw(&mut surface.renderer, app);
         self.last_frame = Instant::now();
         #[cfg(target_arch = "wasm32")]
@@ -342,7 +343,7 @@ impl View {
             (self.ctx).set_system_dark(platform::system_dark(&window));
             window.request_redraw();
         }
-        self.sync_ime(&output, lifted, trace);
+        self.sync_ime(&output, tapped, trace);
         self.animating = output.repaint || !output.drawn || lifted;
         if let Some(text) = &output.clipboard {
             platform::set_clipboard_text(text);
@@ -369,7 +370,7 @@ impl View {
     }
 
     /// Enables the IME for a focused target and places the candidate window.
-    pub(super) fn sync_ime(&mut self, output: &FrameOutput, lifted: bool, trace: bool) {
+    pub(super) fn sync_ime(&mut self, output: &FrameOutput, tapped: bool, trace: bool) {
         let Some(window) = self.window().map(Arc::clone) else {
             return;
         };
@@ -384,11 +385,11 @@ impl View {
         }
         // Android: tapping the focused input reopens a keyboard closed by the back key.
         #[cfg(target_os = "android")]
-        if lifted && output.ime && !changed {
+        if tapped && output.ime && !changed {
             platform::android::show_keyboard();
         }
         #[cfg(not(target_os = "android"))]
-        let _ = lifted;
+        let _ = tapped;
         if changed {
             if trace {
                 eprintln!("cpui: ime allowed={}", output.ime);

@@ -22,6 +22,7 @@ All notable changes to CPUI are recorded here. The format follows [Keep a Change
 
 ### Fixed
 
+- Starting a touch scroll gesture on a text input or other focusable control no longer focuses it or opens the soft keyboard; non-drag touches commit their press on tap lift instead.
 - Several requests from assistive technology before the same frame each apply to their own control, in the order they arrived, instead of one replacing another or stepping the wrong slider. (#61)
 - Keys and text that arrive before the same frame take effect in the order they were typed, so Backspace no longer removes a later character, text typed after Tab goes to the next field, and text typed after Enter follows what Enter did. (#53)
 - Pressing an arrow key right after Home or End on tabs no longer lands on the wrong tab. (#52)

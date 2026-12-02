@@ -25,7 +25,7 @@ impl Ui<'_> {
         }
         let ctx = &mut *self.ctx;
         // A finger down elsewhere hides the menu.
-        let on_menu = ctx.active.is_some_and(|id| ctx.touch.menu.contains(&id));
+        let on_menu = ctx.active.or(ctx.hot).is_some_and(|id| ctx.touch.menu.contains(&id));
         let showing_menu = ctx.touch.drag.is_none() && (!ctx.input.down || on_menu);
         let touch = &mut ctx.touch;
         touch.handles = [None; 2];
