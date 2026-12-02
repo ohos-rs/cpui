@@ -2114,9 +2114,9 @@ dependencies = [
 
 [[package]]
 name = "ohos-native-buffer-binding"
-version = "0.2.7"
+version = "0.2.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "af79dd750b66d5cd15a678ef2a83b76874eff200bbad270c95d4e46729144b8d"
+checksum = "04a8de72f2e89b851a59856bb9540d4890e5c9e58c42b2387d7a8affdab8edeb"
 dependencies = [
  "ohos-native-buffer-sys",
  "ohos-native-window-sys",
@@ -2155,9 +2155,9 @@ checksum = "70cfdeabda5019a58836025428639e8267b7b040166c8673ea03ae81e1b75582"
 
 [[package]]
 name = "ohos-native-window-binding"
-version = "0.3.4"
+version = "0.3.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "81f7fdcce44d401fd1b604f26549e3a7df2b69eddbb812d7a3434573a805b71c"
+checksum = "14e01224896303b4d842cef2e3b81d333e85510dbcc473ed59d5b28d3e5a5257"
 dependencies = [
  "libc",
  "ohos-enum-derive",
@@ -2192,6 +2192,22 @@ dependencies = [
  "ohos-native-pasteboard-sys",
  "ohos-udmf-binding",
 ]
+
+[[package]]
+name = "ohos-qos-binding"
+version = "0.2.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d1d4b8f3db4b9537bcf03d20b260e263cfb1c65440d0570ad2e289f3f74c8711"
+dependencies = [
+ "ohos-enum-derive",
+ "ohos-qos-sys",
+]
+
+[[package]]
+name = "ohos-qos-sys"
+version = "0.2.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "142833ad305926735317dd589fed25980ccc6a82d9d21dbee36f9c4a76b42ac6"
 
 [[package]]
 name = "ohos-resource-manager-binding"
@@ -2914,7 +2930,7 @@ dependencies = [
 [[package]]
 name = "softbuffer"
 version = "0.4.8"
-source = "git+https://github.com/richerfu/softbuffer.git?branch=master#f55a3cdd6be65525538e4068a6eadf1dd25c1cd5"
+source = "git+https://github.com/richerfu/softbuffer.git?branch=master#477ea8be37d2b6b05473dbf2f3e533da1beba282"
 dependencies = [
  "as-raw-xcb-connection",
  "bytemuck",
@@ -3024,7 +3040,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.3.4",
+ "getrandom 0.4.3",
  "once_cell",
  "rustix 1.1.6",
  "windows-sys 0.61.2",
@@ -3700,7 +3716,7 @@ checksum = "589f6da84c646204747d1270a2a5661ea66ed1cced2631d546fdfb155959f9ec"
 [[package]]
 name = "winit"
 version = "0.30.13"
-source = "git+https://github.com/richerfu/winit.git?branch=feat-openharmony#229248bceaf646feeaea826faf2f09188f2578cc"
+source = "git+https://github.com/richerfu/winit.git?branch=feat-openharmony#4dbf9beb7d2db81c136c0626eb4766e578a02aa5"
 dependencies = [
  "ahash",
  "android-activity",
@@ -3729,6 +3745,8 @@ dependencies = [
  "ohos-display-sys",
  "ohos-fileshare-binding",
  "ohos-fileuri-binding",
+ "ohos-native-window-binding",
+ "ohos-qos-binding",
  "ohos-vsync-binding",
  "ohos-window-manager-binding",
  "openharmony-ability",

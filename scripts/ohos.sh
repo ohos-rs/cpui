@@ -20,7 +20,9 @@ if [ -z "${DEVECO_CONTENTS:-}" ]; then
 fi
 
 if [ -n "${DEVECO_CONTENTS:-}" ]; then
-    export DEVECO_SDK_HOME="${DEVECO_SDK_HOME:-$DEVECO_CONTENTS/sdk}"
+    if [ -z "${DEVECO_SDK_HOME:-}" ] || [ ! -d "$DEVECO_SDK_HOME" ]; then
+        export DEVECO_SDK_HOME="$DEVECO_CONTENTS/sdk"
+    fi
     export PATH="$DEVECO_CONTENTS/tools/node/bin:$DEVECO_CONTENTS/tools/hvigor/bin:$DEVECO_CONTENTS/tools/ohpm/bin:$DEVECO_SDK_HOME/default/openharmony/toolchains:$PATH"
 fi
 

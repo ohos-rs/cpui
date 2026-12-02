@@ -143,9 +143,17 @@ impl Presenter {
         0
     }
 
-    /// Always false: a repaint request must present again.
+    /// Whether the compositor keeps the last presented frame, so unchanged frames can be skipped.
+    /// OpenHarmony's RenderService retains the last flushed buffer until released or resized.
     pub(crate) fn retains(&self) -> bool {
-        false
+        #[cfg(target_env = "ohos")]
+        {
+            self.presented.is_some()
+        }
+        #[cfg(not(target_env = "ohos"))]
+        {
+            false
+        }
     }
 
     /// Nothing to do; [`Self::make_idle_purgeable`] releases idle buffers.
