@@ -33,7 +33,7 @@ pub struct Response {
     pub(crate) hovered: bool,
     pub(crate) pressed: bool,
     pub(crate) clicked: bool,
-    pub(crate) double_clicked: bool,
+    pub(crate) clicks: u32,
     pub(crate) secondary_clicked: bool,
     pub(crate) focused: bool,
     /// Strength of the focus ring, 0 to 1: it fades in while focus is visible.
@@ -157,6 +157,41 @@ impl Response {
         self.clicked
     }
 
+    /// How many clicks in a row this frame's click completes: 1 for a single click, 2 for a double
+    /// click, 3 for a triple click and so on, or 0 without a click.
+    ///
+    /// A run goes on while each press follows the last one soon and close by. Space or Enter on a
+    /// focused button or menu item, and a click from assistive technology, count as 1.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # cpui::doctest::show(move |ui| {
+    /// let editor = ui.canvas(320, 120).paint(|_| {});
+    /// match editor.clicks() {
+    ///     1 => {}   // Place the caret.
+    ///     2 => {}   // Select the word.
+    ///     3.. => {} // Select the paragraph.
+    ///     _ => {}
+    /// }
+    /// # });
+    /// ```
+    pub fn clicks(&self) -> u32 {
+        self.clicks
+    }
+
+    /// Counts an activation by keyboard as a single click, unless the pointer clicked.
+    pub(crate) fn activate(&mut self) {
+        self.clicked = true;
+        self.clicks = self.clicks.max(1);
+    }
+
+    /// Takes in a click on a part of the widget, such as a table row.
+    pub(crate) fn merge_clicks(&mut self, other: &Response) {
+        self.clicked |= other.clicked;
+        self.clicks = self.clicks.max(other.clicks);
+    }
+
     /// This frame's click is a double click.
     ///
     /// # Examples
@@ -169,7 +204,7 @@ impl Response {
     /// # });
     /// ```
     pub fn double_clicked(&self) -> bool {
-        self.double_clicked
+        self.clicks() == 2
     }
 
     /// The secondary (right) button was pressed on the widget this frame.
@@ -730,6 +765,22 @@ impl<'u, 'a, W: Widget> Element<'u, 'a, W> {
         self.response().clicked
     }
 
+    /// Places the widget and returns how many clicks in a row this frame's click completes, or 0;
+    /// see [`Response::clicks`].
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # cpui::doctest::show(move |ui| {
+    /// if ui.button("Chapter 3").ghost().clicks() == 3 {
+    ///     // Select the whole chapter.
+    /// }
+    /// # });
+    /// ```
+    pub fn clicks(self) -> u32 {
+        self.response().clicks()
+    }
+
     /// Places the widget and returns whether it was double-clicked this frame.
     ///
     /// # Examples
@@ -742,7 +793,7 @@ impl<'u, 'a, W: Widget> Element<'u, 'a, W> {
     /// # });
     /// ```
     pub fn double_clicked(self) -> bool {
-        self.response().double_clicked
+        self.response().double_clicked()
     }
 
     /// Places the widget and returns whether it got a secondary (right) button press this frame.

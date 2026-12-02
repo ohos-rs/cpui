@@ -423,7 +423,10 @@ impl Context {
             }
         };
         match request {
-            AccessRequest::Click => self.clicked = Some(id),
+            AccessRequest::Click => {
+                // A single click, whatever the pointer counted last.
+                (self.clicked, self.clicks) = (Some(id), 1);
+            }
             AccessRequest::Focus => {
                 self.focus = Some(id);
                 self.focus_visible = true;

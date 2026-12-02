@@ -443,7 +443,7 @@ impl<'a, T: PartialEq + Hash> TreeItem<'_, '_, 'a, T> {
             *tree.selected = Some(value);
             (selected, response.changed) = (true, true);
         }
-        let activated = response.double_clicked || enter;
+        let activated = response.double_clicked() || enter;
         response.submitted = activated;
         let mut toggle = branch && activated;
         let turn = match branch {

@@ -7,6 +7,7 @@ All notable changes to CPUI are recorded here. The format follows [Keep a Change
 ### Added
 
 - `Renderer::scroll_next_frame` shifts unchanged pixels inside a scroll area in place across single- and multi-buffered frames.
+- `clicks()` on a widget or its `Response` returns how many clicks in a row this frame's click completes, so custom widgets can tell single, double and triple clicks apart. (#66)
 - `Ui::animate_with` gives a transition its own duration and curve, set with `Motion` and `Easing`, including cubic Bézier curves. (#57)
 - `Ui::clipboard_text` reads text from the clipboard. (#56)
 - `Options::max_size` limits how large the user can make a window, and `Options::always_on_top` with `Ui::set_always_on_top` keeps a window above others. (#55)
@@ -23,6 +24,7 @@ All notable changes to CPUI are recorded here. The format follows [Keep a Change
 
 ### Fixed
 
+- Starting a touch scroll gesture on a text input or other focusable control no longer focuses it or opens the soft keyboard; non-drag touches commit their press on tap lift instead.
 - Several requests from assistive technology before the same frame each apply to their own control, in the order they arrived, instead of one replacing another or stepping the wrong slider. (#61)
 - Keys and text that arrive before the same frame take effect in the order they were typed, so Backspace no longer removes a later character, text typed after Tab goes to the next field, and text typed after Enter follows what Enter did. (#53)
 - Pressing an arrow key right after Home or End on tabs no longer lands on the wrong tab. (#52)

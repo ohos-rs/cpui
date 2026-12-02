@@ -784,7 +784,7 @@ impl<'u, 'a> Table<'u, 'a> {
                 if hit.clicked {
                     clicked = Some(index);
                 }
-                if hit.double_clicked {
+                if hit.double_clicked() {
                     activated = Some(index);
                 }
                 if hit.secondary_clicked {
@@ -795,8 +795,7 @@ impl<'u, 'a> Table<'u, 'a> {
                 }
                 response.hovered |= hit.hovered;
                 response.pressed |= hit.pressed;
-                response.clicked |= hit.clicked;
-                response.double_clicked |= hit.double_clicked;
+                response.merge_clicks(&hit);
                 response.secondary_clicked |= hit.secondary_clicked;
                 if !disabled && ui.ctx.input.pressed && ui.ctx.hot == Some(id) {
                     (ui.ctx.focus, ui.ctx.focus_claimed) = (Some(table), true);
@@ -1054,7 +1053,7 @@ impl Ui<'_> {
             let step = Some(f64::from(super::resizable::STEP));
             (f64::from(w), f64::from(MIN_COLUMN), f64::from(most), step)
         });
-        if response.double_clicked {
+        if response.double_clicked() {
             return Some(-1.0);
         }
         if stepped.is_some() {

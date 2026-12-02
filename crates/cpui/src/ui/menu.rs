@@ -166,7 +166,7 @@ impl<'a> Ui<'a> {
             ui.ctx.claim_keys(KeySet::ACTIVATE);
         }
         if ui.activated(focused) {
-            response.clicked = true;
+            response.activate();
         }
         let lit = response.hovered || focused;
         let hover = ui.ctx.animate(id, 0, if lit { 1.0 } else { 0.0 });

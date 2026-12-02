@@ -347,7 +347,9 @@ impl Widget for Button {
         let disabled = ui.disabled;
         let mut response = ui.respond(id);
         let (focused, ring) = ui.take_focus(id, KeySet::ACTIVATE);
-        response.clicked |= ui.activated(focused);
+        if ui.activated(focused) {
+            response.activate();
+        }
         if response.clicked
             && let Some((action, _)) = self.action
         {

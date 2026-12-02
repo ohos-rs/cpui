@@ -1,13 +1,14 @@
-//! Frame flow, cursors, secondary and double clicks, scrollbars and wakeups.
+//! Frame flow, cursors, secondary clicks and clicks in a row, scrollbars and wakeups.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::{Duration, Instant};
 
 mod common;
 
 use common::Driver;
-use cpui::accesskit::Role;
-use cpui::{App, Context, CursorIcon, Offscreen, Response, Style, Theme, Ui, Waker};
+use cpui::accesskit::{Action, ActionRequest, Role, TreeId};
+use cpui::{App, Context, CursorIcon, Key, Offscreen, Response, Style, Theme, Ui, Waker};
 
 #[derive(Default)]
 struct Counter {
@@ -16,6 +17,8 @@ struct Counter {
     button: Option<Response>,
     input: Option<Response>,
     double: u32,
+    /// The click count of each click.
+    runs: Vec<u32>,
     menu: Vec<&'static str>,
     first_row: usize,
 }
@@ -27,6 +30,9 @@ impl App for Counter {
             let button = ui.button("加一").response();
             self.count += u32::from(button.clicked());
             self.double += u32::from(button.double_clicked());
+            if button.clicked() {
+                self.runs.push(button.clicks());
+            }
             ui.context_menu(&button).children(|ui| {
                 for item in ["复制", "删除"] {
                     if ui.menu_item(item).clicked() {
@@ -79,12 +85,40 @@ fn the_first_frame_already_knows_its_layout() {
 }
 
 #[test]
-fn double_clicks_are_reported_once() {
+fn clicks_in_a_row_are_counted_until_a_pause() {
+    let mut d = counter();
+    let at = center(d.app.button.as_ref().unwrap());
+    let start = Instant::now();
+    for ms in [0, 200, 400, 1_000] {
+        d.ctx.input.time = Some(start + Duration::from_millis(ms));
+        d.click_at(at);
+    }
+    assert_eq!(d.app.runs, [1, 2, 3, 1]);
+    assert_eq!(
+        (d.app.count, d.app.double),
+        (4, 1),
+        "only the second is a double click"
+    );
+}
+
+#[test]
+fn keyboard_and_assistive_clicks_count_one_even_after_a_double_click() {
     let mut d = counter();
     let at = center(d.app.button.as_ref().unwrap());
     d.click_at(at);
     d.click_at(at);
-    assert_eq!((d.app.count, d.app.double), (2, 1));
+    let target_node = d.id(Role::Button, "加一");
+    let click = ActionRequest {
+        action: Action::Click,
+        target_tree: TreeId::ROOT,
+        target_node,
+        data: None,
+    };
+    assert!(d.ctx.accessibility_action(click));
+    d.frame();
+    d.key(Key::Space);
+    assert_eq!(d.app.runs, [1, 2, 1, 1]);
+    assert_eq!(d.app.double, 1);
 }
 
 #[test]

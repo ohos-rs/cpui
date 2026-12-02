@@ -1205,13 +1205,14 @@ impl<'a> Ui<'a> {
     fn respond(&self, id: Id) -> Response {
         let ctx = &*self.ctx;
         let live = !self.disabled;
+        let clicked = live && ctx.clicked == Some(id);
         Response {
             id,
             last_rect: ctx.full_rect_of(id).unwrap_or_default(),
             hovered: live && ctx.hot == Some(id),
             pressed: live && ctx.active == Some(id),
-            clicked: live && ctx.clicked == Some(id),
-            double_clicked: live && ctx.clicked == Some(id) && ctx.clicks == 2,
+            clicked,
+            clicks: if clicked { ctx.clicks.max(1) } else { 0 },
             secondary_clicked: live && ctx.secondary == Some(id),
             focused: live && ctx.focus == Some(id),
             ring: 0.0,

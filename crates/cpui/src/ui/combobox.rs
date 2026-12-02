@@ -301,7 +301,7 @@ impl<V: PartialEq + Clone, T: Display> Widget for Combobox<'_, V, T> {
         // The chosen options, measured apart from the field, whose height eases after theirs.
         let chosen_box = id.with("chosen");
         let inside = ui.respond(chosen_box);
-        response.clicked |= inside.clicked;
+        response.merge_clicks(&inside);
         response.hovered |= inside.hovered;
         let anchor = response.last_rect;
         let input = ui.nested(id, |ui| ui.peek_id(Kind::Input));
