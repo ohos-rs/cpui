@@ -182,7 +182,7 @@ impl<'a> Ui<'a> {
             },
             Content::Box,
         );
-        self.ctx.tree.nodes[node as usize].scroll = offset;
+        self.ctx.tree.nodes[node as usize].scroll = self.ctx.snap_scroll(offset);
         self.ctx.scrollers.push((id, node));
         if hit {
             self.ctx.widgets.push((id, node));

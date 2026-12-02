@@ -67,3 +67,41 @@ fn a_panic_in_any_band_reaches_the_caller() {
     });
     assert_eq!(done.into_inner(), 8);
 }
+
+#[test]
+fn scroll_vertical_matches_serial_copy_with_padded_stride() {
+    let (width, height, stride) = (2003usize, 1400usize, 2016usize);
+    let mut initial = vec![0u32; stride * height];
+    for y in 0..height {
+        for x in 0..stride {
+            initial[y * stride + x] = ((y as u32) << 16) | (x as u32);
+        }
+    }
+    let mut seam = Vec::new();
+    for (x0, w, y0, y1, dy) in [
+        (0, stride, 40, height - 37, -37),
+        (0, stride, 77, height, 37),
+        (0, width, 40, height - 37, -37),
+        (0, width, 77, height, 37),
+        (17, width - 51, 100, height - 120, -25),
+        (17, width - 51, 125, height - 95, 25),
+    ] {
+        let mut got = initial.clone();
+        assert!(scroll_vertical(
+            &mut got, stride, 4, x0, w, y0, y1, dy, &mut seam
+        ));
+        let mut want = initial.clone();
+        if dy < 0 {
+            for y in y0..y1 {
+                let src = (y as isize - dy as isize) as usize;
+                want.copy_within(src * stride + x0..src * stride + x0 + w, y * stride + x0);
+            }
+        } else {
+            for y in (y0..y1).rev() {
+                let src = (y as isize - dy as isize) as usize;
+                want.copy_within(src * stride + x0..src * stride + x0 + w, y * stride + x0);
+            }
+        }
+        assert_eq!(got, want, "mismatch for ({x0}, {w}, {y0}, {y1}, {dy})");
+    }
+}

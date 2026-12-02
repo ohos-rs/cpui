@@ -510,3 +510,76 @@ fn a_scroll_area_that_disappears_forgets_its_offset() {
     ctx.frame(&mut r, &mut app);
     assert_eq!(app.first.y, top, "starts from the top when it reappears");
 }
+
+#[test]
+fn touch_scroll_and_fling_with_nested_scroller_build_once_per_frame() {
+    #[derive(Default)]
+    struct NestedScroll {
+        passes: u32,
+    }
+    impl App for NestedScroll {
+        fn ui(&mut self, ui: &mut Ui<'_>) {
+            self.passes += 1;
+            ui.scroll().fill().children(|ui| {
+                for i in 0..8 {
+                    ui.button(format_args!("Item {i}"));
+                }
+                ui.scroll().w_fill().h(80).children(|ui| {
+                    for i in 0..20 {
+                        ui.text(format_args!("Nested {i}"));
+                    }
+                });
+                for i in 0..30 {
+                    ui.button(format_args!("Tail {i}"));
+                }
+            });
+        }
+    }
+
+    let (mut r, mut ctx, mut app) = (
+        renderer(),
+        Context::new(Theme::light()),
+        NestedScroll::default(),
+    );
+    let start = std::time::Instant::now();
+    let mut ms = 0u64;
+    let step_frame =
+        |ctx: &mut Context, r: &mut Offscreen, app: &mut NestedScroll, ms: &mut u64| {
+            *ms += 16;
+            ctx.input.time = Some(start + std::time::Duration::from_millis(*ms));
+            ctx.frame(r, app)
+        };
+    step_frame(&mut ctx, &mut r, &mut app, &mut ms);
+    step_frame(&mut ctx, &mut r, &mut app, &mut ms);
+
+    // Touch drag across outer scroller: steady drag frames should build once.
+    ctx.input.down = true;
+    for i in 0..6 {
+        ctx.input.pointer = Some((40.0, 120.0 - i as f32 * 10.0));
+        (ctx.input.scroll, ctx.input.touch_scroll) = (10.0, true);
+        let before = app.passes;
+        step_frame(&mut ctx, &mut r, &mut app, &mut ms);
+        if i > 0 {
+            assert_eq!(
+                app.passes,
+                before + 1,
+                "touch-scroll drag frame {i} rebuilt unnecessarily"
+            );
+        }
+    }
+
+    // Lift finger (clearing pointer afterwards, as `View::frame` does) and check fling frames.
+    (ctx.input.released, ctx.input.down) = (true, false);
+    step_frame(&mut ctx, &mut r, &mut app, &mut ms);
+    ctx.input.pointer = None;
+    for i in 0..5 {
+        let before = app.passes;
+        let out = step_frame(&mut ctx, &mut r, &mut app, &mut ms);
+        assert!(out.repaint, "fling should still be active on frame {i}");
+        assert_eq!(
+            app.passes,
+            before + 1,
+            "fling frame {i} rebuilt unnecessarily"
+        );
+    }
+}

@@ -44,9 +44,12 @@ pub struct Renderer {
     threads: usize,
     /// Declared damage in physical pixels; `None` means the whole frame.
     damage: Option<Region>,
-    /// Areas changed by recent frames, `[0]` the last; `None` means everything. Buffers rotate, so
-    /// a redraw must catch up on them.
-    history: [Option<Region>; HISTORY],
+    /// Declared scroll blit for the next frame: physical rect and `(dx, dy)` content shift.
+    scroll: Option<ScrollBlit>,
+    /// Damage and optional scroll blit of recent frames, `[0]` the last; `None` means everything.
+    /// Buffers rotate (e.g. double/triple-buffered `IOSurface`), so a redraw catches up across
+    /// missed frames.
+    history: [Option<FrameHistory>; HISTORY],
     /// The next frame must be redrawn whole.
     stale: bool,
     /// See [`Self::set_wallpaper`]; windows may share one.
@@ -54,9 +57,11 @@ pub struct Renderer {
     /// Image columns and rows of the canvas, and the image area and scale they were made for.
     wall_map: Map,
     wall_span: (IRect, f32),
-    /// Buffers reused every frame: base rectangles as image tints, and one row.
+    /// Buffers reused every frame: base rectangles as image tints, one row, and parallel scroll
+    /// seam backup (freed when idle).
     wall_rects: Vec<(IRect, u32)>,
     row: Vec<u32>,
+    scroll_seam: Vec<u32>,
 }
 
 /// The loaded fonts and their glyph cache, which measure text and which renderers draw with.
@@ -274,6 +279,112 @@ impl FontSystem {
 
 /// At least the number of presentation buffers.
 const HISTORY: usize = 4;
+
+/// Physical rectangle and `(dx, dy)` pixel shift for an in-place scroll blit.
+type ScrollBlit = (IRect, i32, i32);
+
+/// Damage and optional scroll blit recorded for a completed frame so rotating presentation
+/// buffers (`age >= 1`) can catch up via a single combined scroll blit plus shifted damage.
+#[derive(Clone, Copy)]
+struct FrameHistory {
+    damage: Region,
+    scroll: Option<ScrollBlit>,
+}
+
+fn shift_rect(r: IRect, dx: i32, dy: i32) -> IRect {
+    IRect {
+        x0: r.x0.saturating_add(dx),
+        y0: r.y0.saturating_add(dy),
+        x1: r.x1.saturating_add(dx),
+        y1: r.y1.saturating_add(dy),
+    }
+}
+
+/// Computes the partial redraw region and optional combined in-place scroll blit needed to bring a
+/// presentation buffer of age `age` up to date with the current frame.
+fn plan_partial(
+    requested: Region,
+    scroll: Option<ScrollBlit>,
+    age: Option<u32>,
+    wall: bool,
+    all: IRect,
+    history: &[Option<FrameHistory>; HISTORY],
+) -> Option<(Region, Option<ScrollBlit>)> {
+    let missed = age?.checked_sub(1)? as usize;
+    if missed > history.len() {
+        return None;
+    }
+    for entry in &history[..missed] {
+        entry.as_ref()?;
+    }
+
+    let mut scroll_rect: Option<IRect> = None;
+    let mut uniform_scroll = !wall;
+    let mut consider = |entry: Option<ScrollBlit>| {
+        if let Some((r, _, _)) = entry {
+            match scroll_rect {
+                None => scroll_rect = Some(r),
+                Some(existing) if existing == r => {}
+                Some(_) => uniform_scroll = false,
+            }
+        }
+    };
+    consider(scroll);
+    for entry in &history[..missed] {
+        consider(entry.as_ref()?.scroll);
+    }
+
+    if uniform_scroll && let Some(blit_rect) = scroll_rect {
+        let clipped = blit_rect.intersect(all);
+        let mut region = requested;
+        if clipped.is_empty() {
+            for entry in &history[..missed] {
+                region.merge(&entry.as_ref()?.damage);
+            }
+            return Some((region, None));
+        }
+        let (mut rem_dx, mut rem_dy) = scroll.map_or((0, 0), |(_, dx, dy)| (dx, dy));
+        for entry in &history[..missed] {
+            let entry = entry.as_ref()?;
+            for &r in entry.damage.iter() {
+                let inside = r.intersect(clipped);
+                if inside.is_empty() {
+                    region.add(r);
+                } else if inside == r {
+                    region.add(shift_rect(r, rem_dx, rem_dy).intersect(clipped));
+                } else {
+                    region.add(r);
+                    region.add(shift_rect(inside, rem_dx, rem_dy).intersect(clipped));
+                }
+            }
+            if let Some((_, dx, dy)) = entry.scroll {
+                rem_dx = rem_dx.saturating_add(dx);
+                rem_dy = rem_dy.saturating_add(dy);
+            }
+        }
+        let within_x = (i64::from(rem_dx)).unsigned_abs() < clipped.width() as u64;
+        let within_y = (i64::from(rem_dy)).unsigned_abs() < clipped.height() as u64;
+        if within_x && within_y {
+            let blit = (rem_dx != 0 || rem_dy != 0).then_some((clipped, rem_dx, rem_dy));
+            return Some((region, blit));
+        }
+        region.add(clipped);
+        return Some((region, None));
+    }
+
+    let mut region = requested;
+    if let Some((r, _, _)) = scroll {
+        region.add(r);
+    }
+    for entry in &history[..missed] {
+        let entry = entry.as_ref()?;
+        region.merge(&entry.damage);
+        if let Some((r, _, _)) = entry.scroll {
+            region.add(r);
+        }
+    }
+    Some((region, None))
+}
 
 /// Damage reaching this many tenths of the window redraws it whole.
 const PARTIAL_LIMIT: i64 = 6;
@@ -500,6 +611,7 @@ impl Renderer {
             pending: Pending::default(),
             threads: 0,
             damage: None,
+            scroll: None,
             history: [None; HISTORY],
             stale: true,
             wallpaper: None,
@@ -507,6 +619,7 @@ impl Renderer {
             wall_span: (IRect::new(0, 0, 0, 0), 0.0),
             wall_rects: Vec::new(),
             row: Vec::new(),
+            scroll_seam: Vec::new(),
         }
     }
 
@@ -653,6 +766,7 @@ impl Renderer {
     ///
     /// Does nothing until enough time has passed since the last frame.
     pub fn make_idle_purgeable(&mut self) {
+        self.scroll_seam = Vec::new();
         if let Target::Window(_, presenter) = &mut self.target {
             presenter.make_idle_purgeable();
         }
@@ -722,6 +836,42 @@ impl Renderer {
         self.damage.get_or_insert(Region::EMPTY).add(area);
     }
 
+    /// Declares that pixels inside `rect` (logical pixels) shift by `(dx, dy)` physical pixels
+    /// from the previous frame.
+    ///
+    /// When the presentation buffer retains prior frames (`age >= 1`) and no wallpaper is active,
+    /// [`Self::draw`] blits the unchanged area in place (combining shifts across rotating buffers)
+    /// and redraws only the declared damage. Callers must also declare damage for the newly
+    /// exposed strip(s) and any changed overlays or scrollbars.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use cpui_render::{Color, Rect, Renderer};
+    ///
+    /// # fn main() -> Result<(), cpui_render::Error> {
+    /// let mut renderer = Renderer::offscreen(100.0, 100.0, 1.0, Color::hex(0xffffff))?;
+    /// renderer.draw(|frame| {
+    ///     frame.rect(Rect::new(10.0, 30.0, 20.0, 20.0), Color::hex(0x2563eb));
+    /// });
+    /// renderer.scroll_next_frame(Rect::new(0.0, 0.0, 100.0, 100.0), 0, -10);
+    /// renderer.damage_next_frame(Rect::new(0.0, 90.0, 100.0, 10.0));
+    /// renderer.draw(|frame| {
+    ///     frame.rect(Rect::new(10.0, 20.0, 20.0, 20.0), Color::hex(0x2563eb));
+    /// });
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn scroll_next_frame(&mut self, rect: Rect, dx: i32, dy: i32) {
+        if dx == 0 && dy == 0 {
+            return;
+        }
+        let area = rect.to_pixels(self.scale);
+        if !area.is_empty() {
+            self.scroll = Some((area, dx, dy));
+        }
+    }
+
     /// Draws a frame and presents it (offscreen, only into the image).
     ///
     /// Fills the background and [`Self::base_next_frame`] rectangles, then calls `paint`. With
@@ -736,9 +886,10 @@ impl Renderer {
             Target::Window(_, presenter) => presenter.retains(),
             Target::Image(_) => true,
         };
-        let unchanged = self.damage.as_ref().is_some_and(|r| r.area() == 0);
+        let unchanged =
+            self.damage.as_ref().is_some_and(|r| r.area() == 0) && self.scroll.is_none();
         if retained && unchanged && !self.stale {
-            (self.damage, self.cover) = (None, None);
+            (self.damage, self.cover, self.scroll) = (None, None, None);
             self.base.clear();
             return true;
         }
@@ -757,6 +908,7 @@ impl Renderer {
             Covered::new(area, 0.0)
         });
         let declared = self.damage.take();
+        let scroll = self.scroll.take().filter(|_| !self.stale);
         let requested = declared.filter(|_| !self.stale);
         let history = &self.history;
         let (based, pending, threads) = (&self.base, &mut self.pending, self.threads);
@@ -768,7 +920,8 @@ impl Renderer {
         // Returns what it painted, `None` for the whole canvas.
         let wallpaper = self.wallpaper.as_deref();
         let (wall_map, wall_span) = (&mut self.wall_map, &mut self.wall_span);
-        let (wall_rects, row) = (&mut self.wall_rects, &mut self.row);
+        let (wall_rects, row, scroll_seam) =
+            (&mut self.wall_rects, &mut self.row, &mut self.scroll_seam);
         let mut paint = |mut canvas: Canvas<'_>, age: Option<u32>| {
             let all = IRect::new(0, 0, canvas.width as i32, canvas.height as i32);
             if let Some(wallpaper) = wallpaper {
@@ -788,17 +941,17 @@ impl Renderer {
             // The image shows through the background and the base layer.
             let tinted = |argb: u32| wall.map(|wall| wall.tinted(Color::hex(argb & 0x00ff_ffff)));
             // An `age`-frames-old buffer needs the later changes; unknown or too old redraws all.
-            let region = requested.and_then(|mut region| {
-                let missed = age?.checked_sub(1)? as usize;
-                for k in 0..missed {
-                    region.merge(history.get(k)?.as_ref()?);
-                }
-                Some(region)
-            });
             let total = i64::from(all.x1) * i64::from(all.y1);
-            let region = region.filter(|r| r.area() * 10 < total * PARTIAL_LIMIT);
-            if let Some(region) = region {
+            let plan = requested
+                .and_then(|req| plan_partial(req, scroll, age, wall.is_some(), all, history))
+                .filter(|(r, _)| r.area() * 10 < total * PARTIAL_LIMIT);
+            if let Some((region, blit)) = plan {
                 let mut painted = Region::EMPTY;
+                if let Some((clipped, dx, dy)) = blit {
+                    canvas.threads = threads_for(clipped.pixels());
+                    canvas.scroll_rect(clipped, dx, dy, scroll_seam);
+                    painted.add(clipped);
+                }
                 for &rect in region.iter() {
                     let rect = rect.intersect(all);
                     if rect.is_empty() {
@@ -898,7 +1051,7 @@ impl Renderer {
         self.base.clear();
         if drawn {
             self.history.rotate_right(1);
-            self.history[0] = requested;
+            self.history[0] = requested.map(|damage| FrameHistory { damage, scroll });
             self.stale = false;
         }
         drawn

@@ -119,7 +119,7 @@ pub(crate) struct Node {
     /// Floating: takes no space in the parent.
     pub(crate) float: Option<Place>,
     /// Pinned: takes no space and does not scroll.
-    pin: Option<Pin>,
+    pub(crate) pin: Option<Pin>,
     line: u32,
     /// Content top to first baseline; negative without text.
     baseline: f32,
