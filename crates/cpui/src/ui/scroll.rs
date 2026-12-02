@@ -40,7 +40,7 @@ impl<'a> Ui<'a> {
             },
             Content::Box,
         );
-        self.ctx.tree.nodes[node as usize].scroll = state.offset;
+        self.ctx.tree.nodes[node as usize].scroll = self.ctx.snap_scroll(state.offset);
         self.ctx.scrollers.push((id, node));
         let result = self.nested(id, f);
         self.scrollbar(id, state);

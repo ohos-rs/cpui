@@ -176,6 +176,107 @@ fn virtual_list_builds_only_visible_rows_and_clamps_scroll() {
     assert_eq!(app.built.first(), Some(&0));
 }
 
+/// A list of buttons that scrolls to `jump` when set.
+struct Jump {
+    built: Vec<usize>,
+    jump: Option<usize>,
+}
+
+impl App for Jump {
+    fn ui(&mut self, ui: &mut Ui<'_>) {
+        self.built.clear();
+        let built = &mut self.built;
+        let list = ui.list(100_000).row_height(32.0).style(Style::column().fill()).show(|ui, i| {
+            built.push(i);
+            ui.button(format_args!("Row {i}"));
+        });
+        if let Some(row) = self.jump.take() {
+            ui.scroll_to_row(&list, row);
+        }
+    }
+}
+
+/// The vertical extent of the button labelled `label`, if it was built.
+fn extent(ctx: &mut Context, label: &str) -> Option<(f64, f64)> {
+    let tree = ctx.accessibility();
+    let (_, node) = tree.nodes.iter().find(|(_, n)| n.label() == Some(label))?;
+    node.bounds().map(|b| (b.y0, b.y1))
+}
+
+#[test]
+fn scroll_to_row_shows_a_far_row_and_builds_only_rows_near_it() {
+    let (mut r, mut ctx) = (renderer(), Context::new(Theme::light()));
+    let mut app = Jump {
+        built: Vec::new(),
+        jump: None,
+    };
+    ctx.frame(&mut r, &mut app);
+    ctx.frame(&mut r, &mut app);
+
+    // Below the view: the row ends at the bottom, in the same frame.
+    app.jump = Some(90_000);
+    ctx.frame(&mut r, &mut app);
+    assert!(app.built.contains(&90_000), "built {:?}", app.built);
+    assert!(app.built.len() <= 15, "built {} rows", app.built.len());
+    let (top, bottom) = extent(&mut ctx, "Row 90000").unwrap();
+    assert!(
+        top >= 0.0 && (bottom - 400.0).abs() < 0.5,
+        "{top}..{bottom}"
+    );
+
+    // Already in view: nothing moves.
+    let first = app.built[0];
+    app.jump = Some(89_995);
+    ctx.frame(&mut r, &mut app);
+    assert_eq!(app.built[0], first);
+
+    // Above the view: the row starts at the top.
+    app.jump = Some(10);
+    ctx.frame(&mut r, &mut app);
+    assert_eq!(app.built.first(), Some(&10));
+    assert_eq!(extent(&mut ctx, "Row 10").map(|e| e.0), Some(0.0));
+
+    // Past the end: the last row.
+    app.jump = Some(usize::MAX);
+    ctx.frame(&mut r, &mut app);
+    assert_eq!(app.built.last(), Some(&99_999));
+    let (_, bottom) = extent(&mut ctx, "Row 99999").unwrap();
+    assert!((bottom - 400.0).abs() < 0.5, "{bottom}");
+}
+
+#[test]
+fn scroll_into_view_shows_a_widget_without_focusing_it() {
+    struct Items {
+        reveal: Option<usize>,
+    }
+    impl App for Items {
+        fn ui(&mut self, ui: &mut Ui<'_>) {
+            ui.scroll().w_fill().h(100).children(|ui| {
+                for n in 0..20 {
+                    let item = ui.button(format_args!("Item {n}")).response();
+                    if self.reveal == Some(n) {
+                        ui.scroll_into_view(&item);
+                    }
+                }
+            });
+            self.reveal = None;
+        }
+    }
+    let (mut r, mut ctx) = (renderer(), Context::new(Theme::light()));
+    let mut app = Items { reveal: None };
+    ctx.frame(&mut r, &mut app);
+    let (top, _) = extent(&mut ctx, "Item 15").unwrap();
+    assert!(top > 100.0, "starts below the area: {top}");
+
+    app.reveal = Some(15);
+    ctx.frame(&mut r, &mut app);
+    let (top, bottom) = extent(&mut ctx, "Item 15").unwrap();
+    assert!(top >= 0.0 && bottom <= 100.0, "{top}..{bottom}");
+    let tree = ctx.accessibility();
+    let item = tree.nodes.iter().find(|(_, n)| n.label() == Some("Item 15")).unwrap();
+    assert_ne!(item.0, tree.focus, "the item is not focused");
+}
+
 /// Drags the list `step` per 16 ms frame for `steps` frames, then releases.
 struct Flick {
     r: Offscreen,
@@ -408,4 +509,77 @@ fn a_scroll_area_that_disappears_forgets_its_offset() {
     ctx.frame(&mut r, &mut app);
     ctx.frame(&mut r, &mut app);
     assert_eq!(app.first.y, top, "starts from the top when it reappears");
+}
+
+#[test]
+fn touch_scroll_and_fling_with_nested_scroller_build_once_per_frame() {
+    #[derive(Default)]
+    struct NestedScroll {
+        passes: u32,
+    }
+    impl App for NestedScroll {
+        fn ui(&mut self, ui: &mut Ui<'_>) {
+            self.passes += 1;
+            ui.scroll().fill().children(|ui| {
+                for i in 0..8 {
+                    ui.button(format_args!("Item {i}"));
+                }
+                ui.scroll().w_fill().h(80).children(|ui| {
+                    for i in 0..20 {
+                        ui.text(format_args!("Nested {i}"));
+                    }
+                });
+                for i in 0..30 {
+                    ui.button(format_args!("Tail {i}"));
+                }
+            });
+        }
+    }
+
+    let (mut r, mut ctx, mut app) = (
+        renderer(),
+        Context::new(Theme::light()),
+        NestedScroll::default(),
+    );
+    let start = std::time::Instant::now();
+    let mut ms = 0u64;
+    let step_frame =
+        |ctx: &mut Context, r: &mut Offscreen, app: &mut NestedScroll, ms: &mut u64| {
+            *ms += 16;
+            ctx.input.time = Some(start + std::time::Duration::from_millis(*ms));
+            ctx.frame(r, app)
+        };
+    step_frame(&mut ctx, &mut r, &mut app, &mut ms);
+    step_frame(&mut ctx, &mut r, &mut app, &mut ms);
+
+    // Touch drag across outer scroller: steady drag frames should build once.
+    ctx.input.down = true;
+    for i in 0..6 {
+        ctx.input.pointer = Some((40.0, 120.0 - i as f32 * 10.0));
+        (ctx.input.scroll, ctx.input.touch_scroll) = (10.0, true);
+        let before = app.passes;
+        step_frame(&mut ctx, &mut r, &mut app, &mut ms);
+        if i > 0 {
+            assert_eq!(
+                app.passes,
+                before + 1,
+                "touch-scroll drag frame {i} rebuilt unnecessarily"
+            );
+        }
+    }
+
+    // Lift finger (clearing pointer afterwards, as `View::frame` does) and check fling frames.
+    (ctx.input.released, ctx.input.down) = (true, false);
+    step_frame(&mut ctx, &mut r, &mut app, &mut ms);
+    ctx.input.pointer = None;
+    for i in 0..5 {
+        let before = app.passes;
+        let out = step_frame(&mut ctx, &mut r, &mut app, &mut ms);
+        assert!(out.repaint, "fling should still be active on frame {i}");
+        assert_eq!(
+            app.passes,
+            before + 1,
+            "fling frame {i} rebuilt unnecessarily"
+        );
+    }
 }

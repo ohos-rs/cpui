@@ -97,6 +97,7 @@ use crate::element::Content;
 use crate::id::Id;
 use crate::input::{CursorIcon, Key, KeySet, Shortcut};
 use crate::layout::{NONE, Place};
+use crate::motion::Motion;
 use crate::style::{Align, Sizing, Style};
 use crate::theme::Theme;
 
@@ -446,6 +447,31 @@ impl<'a> Ui<'a> {
         self.ctx.request_widget_focus(response.id);
     }
 
+    /// Scrolls the enclosing scroll areas just enough to show the widget of `response`, this or
+    /// the previous frame's, without focusing it.
+    ///
+    /// Takes effect this frame. A row of a [list](Ui::list) far from the view is not declared;
+    /// scroll to it with [`Ui::scroll_to_row`].
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # let mut show_last = true;
+    /// # cpui::doctest::show(move |ui| {
+    /// ui.scroll().w_fill().h(120).children(|ui| {
+    ///     for n in 1..=20 {
+    ///         let item = ui.button(format_args!("Item {n}")).response();
+    ///         if n == 20 && std::mem::take(&mut show_last) {
+    ///             ui.scroll_into_view(&item);
+    ///         }
+    ///     }
+    /// });
+    /// # });
+    /// ```
+    pub fn scroll_into_view(&mut self, response: &Response) {
+        self.ctx.reveal = Some(response.id);
+    }
+
     /// A modal's scrim keeps the keyboard in the dialog as well as the pointer.
     pub(crate) fn keyboard_in_scope(&self) -> bool {
         self.in_modal || !(self.ctx.modal.is_some() || self.ctx.modal_before)
@@ -465,6 +491,30 @@ impl<'a> Ui<'a> {
     /// ```
     pub fn copy_text(&mut self, text: impl Display) {
         self.ctx.clipboard = Some(text.to_string());
+    }
+
+    /// Reads the clipboard's text (the X11 clipboard on Linux), `None` if it holds none. Text
+    /// copied earlier in this frame is returned, though it is written only after the frame.
+    ///
+    /// Read it when the user asks, such as from a Paste button, not every frame: the system can
+    /// take a moment to answer, up to half a second on Linux, and iOS asks the user for permission
+    /// when the text comes from another app. On the web, only text the application copied is
+    /// returned. Newlines are `\n`.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # let mut link = String::new();
+    /// # cpui::doctest::show(move |ui| {
+    /// if ui.button("Paste link").clicked()
+    ///     && let Some(text) = ui.clipboard_text()
+    /// {
+    ///     link = text.trim().to_owned();
+    /// }
+    /// # });
+    /// ```
+    pub fn clipboard_text(&self) -> Option<String> {
+        (self.ctx.clipboard.clone()).or_else(crate::platform::clipboard_text)
     }
 
     /// Sets the pointer shape. Call it every frame that needs it.
@@ -531,6 +581,23 @@ impl<'a> Ui<'a> {
     /// ```
     pub fn set_fullscreen(&mut self, fullscreen: bool) {
         self.ctx.fullscreen = Some(fullscreen);
+    }
+
+    /// Keeps the window above other windows, or stops doing so. Ignored on Wayland, the web and
+    /// mobile.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # let mut pinned = false;
+    /// # cpui::doctest::show(move |ui| {
+    /// if ui.checkbox(&mut pinned, "Keep on top").changed() {
+    ///     ui.set_always_on_top(pinned);
+    /// }
+    /// # });
+    /// ```
+    pub fn set_always_on_top(&mut self, always_on_top: bool) {
+        self.ctx.always_on_top = Some(always_on_top);
     }
 
     /// Returns the files dropped onto the window this frame.
@@ -810,6 +877,31 @@ impl<'a> Ui<'a> {
     pub fn animate(&mut self, key: impl Hash, target: f32) -> f32 {
         let id = self.parent.with(("animate", key));
         self.ctx.animate(id, 0, target)
+    }
+
+    /// Like [`Ui::animate`], with its own duration and curve.
+    ///
+    /// A change across the whole range, 0 to 1, takes `motion.seconds`; a shorter one takes
+    /// less. A theme with `motion` 0 turns it off too.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # use cpui::{Motion, Rect};
+    /// # let mut open = false;
+    /// # cpui::doctest::show(move |ui| {
+    /// ui.checkbox(&mut open, "Show panel");
+    /// let slide = Motion::new(0.18).cubic_bezier(0.2, 0.0, 0.0, 1.0);
+    /// let t = ui.animate_with("panel", if open { 1.0 } else { 0.0 }, slide);
+    /// ui.canvas(200, 8).paint(|p| {
+    ///     let accent = p.theme().accent;
+    ///     p.rect(Rect::new(0.0, 0.0, 200.0 * t, 8.0), accent);
+    /// });
+    /// # });
+    /// ```
+    pub fn animate_with(&mut self, key: impl Hash, target: f32, motion: Motion) -> f32 {
+        let id = self.parent.with(("animate", key));
+        self.ctx.animate_with(id, 0, target, motion)
     }
 
     /// Returns a copy of the state under `key`, created with `init` the first time.

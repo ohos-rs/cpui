@@ -318,6 +318,10 @@ For many rows of equal height, use `ui.list(rows).row_height(h).show(|ui, row| â
 builds only the visible rows. For data with a header, use `ui.table`; its body also builds only
 the visible rows.
 
+To scroll from code, `ui.scroll_into_view(&response)` shows a widget without focusing it, and
+`ui.scroll_to_row(&list, row)` shows a row of a list, even one far from the view that is not
+built yet. Both scroll just enough and take effect in the same frame.
+
 ## 7. Overlays
 
 `ui.overlay(place)` declares a container that floats above other content. It takes no space in

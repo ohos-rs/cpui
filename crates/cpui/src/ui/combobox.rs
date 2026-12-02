@@ -70,6 +70,70 @@ struct State {
     lower: String,
 }
 
+impl State {
+    /// Whether the typed text filters the options.
+    fn filters(&self) -> bool {
+        self.typed && !self.query.is_empty()
+    }
+
+    /// Collects the options whose text contains the typed text, ignoring case.
+    fn collect_matches<V, T: Display>(
+        &mut self,
+        ui: &mut Ui<'_>,
+        options: &[(V, T)],
+        matches: &mut Vec<(usize, Range<u32>)>,
+    ) {
+        self.needle.clear();
+        self.needle.extend(self.query.chars().flat_map(char::to_lowercase));
+        let han = han_anchor(&self.needle);
+        // Text of Han characters alone matches as it is.
+        let han_only = han.is_some_and(|han| han.len() == self.needle.len());
+        for (i, (_, label)) in options.iter().enumerate() {
+            let range = ui.push_text(label);
+            let text = &ui.ctx.strings[range.start as usize..range.end as usize];
+            if han.is_some_and(|han| !text.contains(han)) {
+                continue;
+            }
+            if !han_only {
+                lowercase_into(&mut self.lower, text);
+                if !self.lower.contains(self.needle.as_str()) {
+                    continue;
+                }
+            }
+            matches.push((i, range));
+        }
+    }
+}
+
+/// Writes `text` in lowercase to `out`, the leading ASCII in one step.
+fn lowercase_into(out: &mut String, text: &str) {
+    // Checking the whole text first is faster when it is all ASCII. The first non-ASCII byte
+    // begins a character.
+    let ascii = if text.is_ascii() {
+        text.len()
+    } else {
+        text.bytes().position(|b| !b.is_ascii()).unwrap_or(0)
+    };
+    let (head, rest) = text.split_at(ascii);
+    out.clear();
+    out.push_str(head);
+    out.make_ascii_lowercase();
+    out.extend(rest.chars().flat_map(char::to_lowercase));
+}
+
+fn is_han(ch: char) -> bool {
+    ('\u{4e00}'..='\u{9fff}').contains(&ch)
+}
+
+/// The first run of CJK Unified Ideographs in `needle`. Lowercasing keeps these characters and
+/// makes none from others, so text whose lowercase contains the run contains it as it is.
+fn han_anchor(needle: &str) -> Option<&str> {
+    let mut chars = needle.char_indices();
+    let (start, _) = chars.find(|&(_, ch)| is_han(ch))?;
+    let end = chars.find(|&(_, ch)| !is_han(ch)).map_or(needle.len(), |(at, _)| at);
+    Some(&needle[start..end])
+}
+
 impl<'a> Ui<'a> {
     /// A select you can type in. The field shows the option whose value equals `value`; clicking
     /// it, or typing in it, lists the options under it, and what is typed filters them,
@@ -270,26 +334,19 @@ impl<V: PartialEq + Clone, T: Display> Widget for Combobox<'_, V, T> {
             open = false;
         }
 
-        // Case-insensitive filter, once the user types.
         let mut matches = std::mem::take(&mut state.matches);
         matches.clear();
-        state.needle.clear();
-        if state.typed {
-            state.needle.extend(state.query.chars().flat_map(char::to_lowercase));
+        let matches_built = open || focused;
+        let mut filtered = matches_built && state.filters();
+        if filtered {
+            state.collect_matches(ui, options, &mut matches);
         }
-        for (i, (_, label)) in options.iter().enumerate() {
-            let range = ui.push_text(label);
-            let text = &ui.ctx.strings[range.start as usize..range.end as usize];
-            if !state.needle.is_empty() {
-                state.lower.clear();
-                state.lower.extend(text.chars().flat_map(char::to_lowercase));
-                if !state.lower.contains(state.needle.as_str()) {
-                    continue;
-                }
-            }
-            matches.push((i, range));
-        }
-        let last = matches.len().saturating_sub(1);
+        let count = if matches_built && !filtered {
+            options.len()
+        } else {
+            matches.len()
+        };
+        let last = count.saturating_sub(1);
         state.active = state.active.min(last);
 
         // Arrows and Enter are handled here: the input would move its caret on Up and Down.
@@ -302,7 +359,13 @@ impl<V: PartialEq + Clone, T: Display> Widget for Combobox<'_, V, T> {
                     Key::Up | Key::Down if !open => (open, opened) = (true, true),
                     Key::Down => state.active = (state.active + 1).min(last),
                     Key::Up => state.active = state.active.saturating_sub(1),
-                    Key::Enter if open => chosen = matches.get(state.active).map(|m| m.0),
+                    Key::Enter if open => {
+                        chosen = if filtered {
+                            matches.get(state.active).map(|m| m.0)
+                        } else {
+                            (state.active < options.len()).then_some(state.active)
+                        };
+                    }
                     // Backspace with nothing typed removes the last chosen option.
                     Key::Backspace if state.query.is_empty() => {
                         if let Chosen::Many(values) = &mut value {
@@ -441,6 +504,11 @@ impl<V: PartialEq + Clone, T: Display> Widget for Combobox<'_, V, T> {
         }
 
         if open {
+            // The text field can open the popup while it is being built.
+            if !matches_built && state.filters() {
+                state.collect_matches(ui, options, &mut matches);
+                filtered = true;
+            }
             let (pointer, moved);
             (pointer, moved) = (ui.ctx.input.pointer, ui.ctx.input.pointer != state.pointer);
             state.pointer = pointer;
@@ -448,7 +516,15 @@ impl<V: PartialEq + Clone, T: Display> Widget for Combobox<'_, V, T> {
                 Chosen::One(v) => options[i].0 == **v,
                 Chosen::Many(values) => values.contains(&options[i].0),
             };
-            let clicked = panel(ui, anchor, &matches, &mut state, moved, is_chosen);
+            let clicked = panel(
+                ui,
+                anchor,
+                filtered.then_some(matches.as_slice()),
+                options,
+                &mut state,
+                moved,
+                is_chosen,
+            );
             chosen = chosen.or(clicked);
         }
         if let Some(i) = chosen {
@@ -516,11 +592,13 @@ fn chip_of(ui: &mut Ui<'_>, label: Range<u32>, (height, font): (f32, f32)) -> bo
     response.clicked && !disabled
 }
 
-/// The matching options under the field. Returns the option clicked this frame.
-fn panel(
+/// The options under the field: `matches` when the typed text filters them, else all of
+/// `options`. Returns the option clicked this frame.
+fn panel<V, T: Display>(
     ui: &mut Ui<'_>,
     anchor: crate::Rect,
-    matches: &[(usize, Range<u32>)],
+    matches: Option<&[(usize, Range<u32>)]>,
+    options: &[(V, T)],
     state: &mut State,
     moved: bool,
     is_chosen: impl Fn(usize) -> bool,
@@ -528,6 +606,7 @@ fn panel(
     let t = ui.ctx.theme;
     let locale = ui.ctx.locale;
     let mut chosen = None;
+    let count = matches.map_or(options.len(), <[_]>::len);
     let style = ui.panel_style(0.0).gap(0).w(anchor.w).rounded(t.radius);
     // An option is a row tall, or its text's line if taller.
     let height = t.row_height.max(ui.line_height(t.font_size));
@@ -544,22 +623,24 @@ fn panel(
         }
         let area = Style::column().w_fill().max_h(LIST_MAX).p(PAD).gap(0);
         ui.scroll_area(area, |ui| {
-            if matches.is_empty() {
+            if count == 0 {
                 ui.open(Style::row().w_fill().py(12).center(), Content::Box);
                 ui.text(locale.no_results).text_sm().muted();
                 ui.ctx.tree.close();
             }
             let mut rows = ui.begin_culled(list.with("rows"), height);
-            for (n, (i, text)) in matches.iter().enumerate() {
+            for n in 0..count {
                 if !ui.culled_row(&mut rows, n == state.active) {
                     continue;
                 }
-                let row = ui.key(*i, |ui| {
-                    option(ui, text.clone(), is_chosen(*i), n == state.active)
-                });
+                let (i, text) = match matches {
+                    Some(matches) => matches[n].clone(),
+                    None => (n, ui.push_text(&options[n].1)),
+                };
+                let row = ui.key(i, |ui| option(ui, text, is_chosen(i), n == state.active));
                 ui.set_position(n);
                 if row.clicked {
-                    chosen = Some(*i);
+                    chosen = Some(i);
                 }
                 if row.hovered && moved {
                     state.active = n;
@@ -569,7 +650,7 @@ fn panel(
         });
     });
     ui.describe(overlay, node, accesskit::Role::ListBox);
-    ui.set_size(matches.len());
+    ui.set_size(count);
     chosen
 }
 
@@ -593,3 +674,6 @@ fn option(ui: &mut Ui<'_>, text: Range<u32>, selected: bool, active: bool) -> Re
     (access.label, access.selected) = (text, Some(selected));
     response
 }
+
+#[cfg(test)]
+mod tests;

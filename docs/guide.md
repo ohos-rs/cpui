@@ -411,6 +411,9 @@ content is drawn directly by `App::paint` through a `Frame`. See `Ui::custom` fo
 
 - `ui.set_title(…)` sets the title, `ui.set_fullscreen(true)` enters full screen, and
   `ui.quit()` closes all windows and quits.
+- `Options::min_size` and `Options::max_size` limit how far the user can resize the window.
+  `Options::always_on_top(true)` keeps it above other windows, and `ui.set_always_on_top(…)`
+  changes that later, for example from a pin button. Wayland, the web and mobile ignore it.
 - `ui.window_size()` returns the size of the content area, which can be used to switch layouts
   in a narrow window.
 - `ui.dropped_files()` returns the files dropped onto the window this frame.
@@ -441,7 +444,8 @@ fn open_button(ui: &mut Ui<'_>, files: &mut Vec<PathBuf>) {
   Backspace in a text input deletes a character and does not also trigger the app's own
   Backspace handling. For commands, prefer actions (below).
 - `ui.focus(&response)` moves keyboard focus to a widget, such as a search box on Command + F.
-  `ui.copy_text(text)` writes text to the system clipboard.
+  `ui.copy_text(text)` writes text to the system clipboard, and `ui.clipboard_text()` reads it.
+  Read it when the user asks, such as from a Paste button, not every frame.
 - To keep a window open when the user closes it, for example to offer saving first, return false
   from `App::close_requested(window)`. See `App` for an example. On macOS, quitting with the Quit
   menu item, Command + Q or the Dock asks each window the same way, and the application quits only

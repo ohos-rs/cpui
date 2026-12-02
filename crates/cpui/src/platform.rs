@@ -364,8 +364,8 @@ pub(crate) fn take_text(input: &mut Input, trace: bool) {
         match event {
             TextEvent::Commit(text) => input.text.push_str(&text),
             TextEvent::Preedit(text) => (input.preedit, input.preedit_cursor) = (text, None),
-            TextEvent::Backspace => input.keys.push(Key::Backspace),
-            TextEvent::Enter => input.keys.push(Key::Enter),
+            TextEvent::Backspace => input.push_key(Key::Backspace),
+            TextEvent::Enter => input.push_key(Key::Enter),
         }
     }
 }

@@ -180,10 +180,14 @@ pub struct Options {
     pub position: Option<(f32, f32)>,
     /// Minimum content size in logical pixels.
     pub min_size: Option<(f32, f32)>,
+    /// Maximum content size in logical pixels.
+    pub max_size: Option<(f32, f32)>,
     /// User resizable.
     pub resizable: bool,
     /// Start in full screen.
     pub fullscreen: bool,
+    /// Keep above other windows. See [`Options::always_on_top`].
+    pub always_on_top: bool,
     /// Title bar and taskbar icon (Windows, Linux). macOS uses the app bundle's.
     pub icon: Option<Bitmap>,
     /// Appearance.
@@ -208,8 +212,10 @@ impl Default for Options {
             size: (800.0, 600.0),
             position: None,
             min_size: None,
+            max_size: None,
             resizable: true,
             fullscreen: false,
+            always_on_top: false,
             icon: None,
             appearance: Appearance::System,
             themes: (Theme::light(), Theme::dark()),
@@ -310,6 +316,22 @@ impl Options {
         self
     }
 
+    /// Sets the maximum content size in logical pixels.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use cpui::Options;
+    ///
+    /// let options = Options::new("Palette").min_size(240, 160).max_size(480, 640);
+    /// assert_eq!(options.max_size, Some((480.0, 640.0)));
+    /// ```
+    #[must_use]
+    pub fn max_size(mut self, width: impl Length, height: impl Length) -> Options {
+        self.max_size = Some((width.px(), height.px()));
+        self
+    }
+
     /// Sets whether the user can resize.
     ///
     /// # Examples
@@ -339,6 +361,25 @@ impl Options {
     #[must_use]
     pub fn fullscreen(mut self, fullscreen: bool) -> Options {
         self.fullscreen = fullscreen;
+        self
+    }
+
+    /// Sets whether to keep the window above other windows. Change it later with
+    /// [`Ui::set_always_on_top`](crate::Ui::set_always_on_top).
+    ///
+    /// Ignored on Wayland, the web and mobile.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use cpui::Options;
+    ///
+    /// let options = Options::new("Timer").size(240, 120).always_on_top(true);
+    /// assert!(options.always_on_top);
+    /// ```
+    #[must_use]
+    pub fn always_on_top(mut self, always_on_top: bool) -> Options {
+        self.always_on_top = always_on_top;
         self
     }
 

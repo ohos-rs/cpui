@@ -400,3 +400,165 @@ fn read_only_inputs_only_advertise_and_accept_focus() {
     d.frame();
     assert_eq!(d.app.name, "original");
 }
+
+/// Pairs of controls for requests queued before one frame.
+struct Pair {
+    sliders: [f64; 2],
+    text: [String; 2],
+    clicks: [u32; 2],
+}
+
+impl App for Pair {
+    fn ui(&mut self, ui: &mut Ui<'_>) {
+        ui.column().gap(8).children(|ui| {
+            for (i, value) in self.sliders.iter_mut().enumerate() {
+                ui.slider(value, 0.0..=10.0).step(1.0).aria_label(format!("Slider {i}"));
+            }
+            for (i, text) in self.text.iter_mut().enumerate() {
+                ui.text_input(text).aria_label(format!("Text {i}"));
+            }
+            for (i, clicks) in self.clicks.iter_mut().enumerate() {
+                *clicks += u32::from(ui.button(format!("Button {i}")).clicked());
+            }
+        });
+    }
+}
+
+fn pair() -> (Offscreen, Context, Pair) {
+    let mut r = Offscreen::new(400.0, 320.0, 1.0).unwrap();
+    let mut ctx = Context::new(Theme::light());
+    let mut app = Pair {
+        sliders: [2.0, 6.0],
+        text: ["old 0".into(), "old 1".into()],
+        clicks: [0, 0],
+    };
+    ctx.frame(&mut r, &mut app);
+    (r, ctx, app)
+}
+
+/// Sends `action` to the node labeled `label`.
+fn request(ctx: &mut Context, label: &str, action: Action, data: Option<ActionData>) {
+    let nodes = ctx.accessibility().nodes;
+    let (target_node, _) = nodes
+        .iter()
+        .find(|(_, n)| n.label() == Some(label))
+        .unwrap_or_else(|| panic!("no {label}"));
+    let request = ActionRequest {
+        action,
+        target_tree: TreeId::ROOT,
+        target_node: *target_node,
+        data,
+    };
+    assert!(ctx.accessibility_action(request), "{label}");
+}
+
+fn node_of(ctx: &Context, label: &str) -> NodeId {
+    let nodes = ctx.accessibility().nodes;
+    nodes
+        .into_iter()
+        .find(|(_, n)| n.label() == Some(label))
+        .map(|(id, _)| id)
+        .unwrap()
+}
+
+#[test]
+fn requests_queued_before_a_frame_each_reach_their_target() {
+    let (mut r, mut ctx, mut app) = pair();
+    request(&mut ctx, "Slider 0", Action::Increment, None);
+    request(&mut ctx, "Slider 1", Action::Increment, None);
+    for i in 0..2 {
+        let value = Some(ActionData::Value(format!("new {i}").into()));
+        request(&mut ctx, &format!("Text {i}"), Action::SetValue, value);
+    }
+    request(&mut ctx, "Button 0", Action::Click, None);
+    request(&mut ctx, "Button 1", Action::Click, None);
+    // Six requests, one per pass: they may take a second frame.
+    assert!(ctx.frame(&mut r, &mut app).repaint);
+    ctx.frame(&mut r, &mut app);
+    assert_eq!(app.sliders, [3.0, 7.0]);
+    assert_eq!(app.text, ["new 0", "new 1"]);
+    assert_eq!(app.clicks, [1, 1]);
+}
+
+#[test]
+fn a_step_then_a_focus_elsewhere_steps_the_first_control() {
+    let (mut r, mut ctx, mut app) = pair();
+    request(&mut ctx, "Slider 0", Action::Increment, None);
+    request(&mut ctx, "Text 1", Action::Focus, None);
+    ctx.frame(&mut r, &mut app);
+    assert_eq!(app.sliders, [3.0, 6.0]);
+    assert_eq!(ctx.accessibility().focus, node_of(&ctx, "Text 1"));
+}
+
+#[test]
+fn requests_beyond_a_frame_carry_over_in_order() {
+    let (mut r, mut ctx, mut app) = pair();
+    for _ in 0..4 {
+        request(&mut ctx, "Slider 0", Action::Increment, None);
+        request(&mut ctx, "Slider 1", Action::Decrement, None);
+    }
+    let mut frames = 0;
+    while ctx.frame(&mut r, &mut app).repaint {
+        frames += 1;
+        assert!(frames < 10, "settles");
+    }
+    assert_eq!(app.sliders, [6.0, 2.0]);
+    assert_eq!(ctx.accessibility().focus, node_of(&ctx, "Slider 1"));
+}
+
+#[test]
+fn typed_text_reaches_the_focused_field_before_a_request_moves_focus() {
+    let (mut r, mut ctx, mut app) = pair();
+    request(&mut ctx, "Text 0", Action::Focus, None);
+    ctx.frame(&mut r, &mut app);
+    ctx.input.text.push('!');
+    request(&mut ctx, "Text 1", Action::Focus, None);
+    ctx.frame(&mut r, &mut app);
+    assert_eq!(app.text, ["old 0!", "old 1"]);
+    assert_eq!(ctx.accessibility().focus, node_of(&ctx, "Text 1"));
+}
+
+#[test]
+fn a_pointer_click_and_a_requested_click_in_one_frame_both_count() {
+    let (mut r, mut ctx, mut app) = pair();
+    let nodes = ctx.accessibility().nodes;
+    let (_, button) = nodes.iter().find(|(_, n)| n.label() == Some("Button 0")).unwrap();
+    let b = button.bounds().unwrap();
+    ctx.input.pointer = Some((((b.x0 + b.x1) / 2.0) as f32, ((b.y0 + b.y1) / 2.0) as f32));
+    ctx.input.pressed = true;
+    ctx.frame(&mut r, &mut app);
+    request(&mut ctx, "Button 1", Action::Click, None);
+    ctx.input.released = true;
+    ctx.frame(&mut r, &mut app);
+    assert_eq!(app.clicks, [1, 1]);
+}
+
+#[test]
+fn a_request_behind_a_dialog_an_earlier_one_opened_is_dropped() {
+    #[derive(Default)]
+    struct Confirm {
+        behind: u32,
+    }
+    impl App for Confirm {
+        fn ui(&mut self, ui: &mut Ui<'_>) {
+            if ui.button("Delete").clicked() {
+                ui.open_dialog("confirm");
+            }
+            self.behind += u32::from(ui.button("Behind").clicked());
+            ui.dialog("confirm").title("Delete the file?").children(|ui| {
+                ui.text("It cannot be restored.");
+            });
+        }
+    }
+    let mut r = Offscreen::new(400.0, 320.0, 1.0).unwrap();
+    let mut ctx = Context::new(Theme::light());
+    let mut app = Confirm::default();
+    ctx.frame(&mut r, &mut app);
+    request(&mut ctx, "Delete", Action::Click, None);
+    request(&mut ctx, "Behind", Action::Click, None);
+    ctx.frame(&mut r, &mut app);
+    ctx.frame(&mut r, &mut app);
+    let nodes = ctx.accessibility().nodes;
+    assert!(nodes.iter().any(|(_, n)| n.role() == Role::Dialog), "open");
+    assert_eq!(app.behind, 0);
+}

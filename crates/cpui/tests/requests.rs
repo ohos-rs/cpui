@@ -1,4 +1,4 @@
-//! App requests: focus and clipboard writes.
+//! App requests: focus and the clipboard.
 
 use cpui::{App, Context, Offscreen, Response, Shortcut, Theme, Ui};
 
@@ -59,6 +59,23 @@ fn copy_text_reaches_the_frame_output() {
     assert_eq!(output.clipboard.as_deref(), Some("copied 0"));
     let output = ctx.frame(&mut target, &mut app);
     assert_eq!(output.clipboard, None, "written only once");
+}
+
+#[test]
+fn clipboard_text_returns_text_copied_earlier_in_the_frame() {
+    struct Copy(Option<String>);
+    impl App for Copy {
+        fn ui(&mut self, ui: &mut Ui<'_>) {
+            ui.copy_text("first\nsecond");
+            self.0 = ui.clipboard_text();
+        }
+    }
+    let mut target = Offscreen::new(100.0, 100.0, 1.0).unwrap();
+    let mut ctx = Context::new(Theme::light());
+    let mut app = Copy(None);
+    let output = ctx.frame(&mut target, &mut app);
+    assert_eq!(app.0.as_deref(), Some("first\nsecond"));
+    assert_eq!(output.clipboard.as_deref(), Some("first\nsecond"));
 }
 
 #[derive(Default)]

@@ -154,16 +154,28 @@ impl Context {
 
     /// Scrolls enclosing scroll areas minimally to show the focused widget; laid out next pass.
     pub(super) fn reveal_focused(&mut self) {
-        /// Margin to the scroll area edge.
-        const MARGIN: f32 = 8.0;
         let Some(focus) = self.focus else {
             return;
         };
         // Menu items are not tab stops but arrows focus them.
         let mut candidates = self.focusables.iter().chain(&self.menu_items);
-        let Some(&(_, node)) = candidates.find(|&&(id, _)| id == focus) else {
-            return;
-        };
+        if let Some(&(_, node)) = candidates.find(|&&(id, _)| id == focus) {
+            self.reveal_node(node);
+        }
+    }
+
+    /// Scrolls enclosing scroll areas minimally to show widget `id`, if it was declared this
+    /// pass; laid out next pass.
+    pub(super) fn reveal_widget(&mut self, id: Id) {
+        let mut candidates = self.widgets.iter().chain(&self.focusables);
+        if let Some(&(_, node)) = candidates.find(|&&(widget, _)| widget == id) {
+            self.reveal_node(node);
+        }
+    }
+
+    fn reveal_node(&mut self, node: u32) {
+        /// Margin to the scroll area edge.
+        const MARGIN: f32 = 8.0;
         let mut rect = self.tree.nodes[node as usize].rect;
         let mut parent = self.tree.nodes[node as usize].parent;
         while parent != NONE {

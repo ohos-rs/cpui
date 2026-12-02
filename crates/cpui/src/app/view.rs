@@ -10,7 +10,7 @@ use winit::dpi::{LogicalPosition, LogicalSize};
 use winit::event::{ElementState, Ime, MouseButton, MouseScrollDelta, TouchPhase, WindowEvent};
 use winit::event_loop::EventLoopProxy;
 use winit::keyboard::{Key as WinitKey, ModifiersState, NamedKey};
-use winit::window::{Fullscreen, Theme as WinitTheme, Window as WinitWindow};
+use winit::window::{Fullscreen, Theme as WinitTheme, Window as WinitWindow, WindowLevel};
 
 use super::runner::Event;
 use super::touch::Touch;
@@ -60,6 +60,14 @@ fn window_theme(appearance: Appearance) -> Option<WinitTheme> {
         }),
         Appearance::Light => Some(WinitTheme::Light),
         Appearance::Dark => Some(WinitTheme::Dark),
+    }
+}
+
+fn window_level(always_on_top: bool) -> WindowLevel {
+    if always_on_top {
+        WindowLevel::AlwaysOnTop
+    } else {
+        WindowLevel::Normal
     }
 }
 
@@ -202,9 +210,13 @@ impl View {
             .with_title(options.title.clone())
             .with_resizable(options.resizable)
             .with_visible(false)
-            .with_theme(window_theme(self.appearance));
+            .with_theme(window_theme(self.appearance))
+            .with_window_level(window_level(options.always_on_top));
         if let Some((w, h)) = options.min_size {
             attributes = attributes.with_min_inner_size(LogicalSize::new(w, h));
+        }
+        if let Some((w, h)) = options.max_size {
+            attributes = attributes.with_max_inner_size(LogicalSize::new(w, h));
         }
         if options.fullscreen {
             attributes = attributes.with_fullscreen(Some(Fullscreen::Borderless(None)));
@@ -306,6 +318,9 @@ impl View {
         }
         if let Some(fullscreen) = output.fullscreen {
             window.set_fullscreen(fullscreen.then_some(Fullscreen::Borderless(None)));
+        }
+        if let Some(always_on_top) = output.always_on_top {
+            window.set_window_level(window_level(always_on_top));
         }
         // One file dialog per window at a time.
         if let Some((id, dialog)) = output.file_dialog.take()
@@ -708,7 +723,7 @@ impl View {
             }
         }
         if let Some(key) = editing {
-            input.keys.push(key);
+            input.push_key(key);
             if key == Key::Space {
                 input.text.push(' ');
             }

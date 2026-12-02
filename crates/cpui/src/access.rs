@@ -332,7 +332,8 @@ impl Context {
 
     /// Performs an action requested by assistive technology and returns whether it is supported.
     ///
-    /// Supports click, focus, setting input text and stepping a slider, applied next frame.
+    /// Supports click, focus, setting input text and stepping a slider, applied next frame in the
+    /// order they arrived, each to its own target.
     ///
     /// # Examples
     ///
@@ -373,12 +374,10 @@ impl Context {
         else {
             return false;
         };
-        match request.action {
-            Action::Click => self.access_click = Some(target.id),
-            Action::Focus => {
-                self.focus = Some(target.id);
-                self.focus_visible = true;
-            }
+        let id = target.id;
+        let pending = match request.action {
+            Action::Click => AccessRequest::Click,
+            Action::Focus => AccessRequest::Focus,
             Action::SetValue => {
                 let value = match request.data {
                     Some(ActionData::Value(text)) => text.into(),
@@ -394,22 +393,58 @@ impl Context {
                     }
                     _ => return false,
                 };
-                self.access_value = Some((target.id, value));
+                AccessRequest::SetValue(value)
             }
-            Action::Increment | Action::Decrement => {
-                self.focus = Some(target.id);
-                // Sliders and number inputs step with Up and Down; Left and Right move the caret.
-                let key = if request.action == Action::Increment {
-                    Key::Up
-                } else {
-                    Key::Down
-                };
+            // Sliders and number inputs step with Up and Down; Left and Right move the caret.
+            Action::Increment => AccessRequest::Step(Key::Up),
+            Action::Decrement => AccessRequest::Step(Key::Down),
+            _ => return false,
+        };
+        self.access_requests.push_back((id, pending));
+        true
+    }
+
+    /// Applies the oldest request from assistive technology whose target is still shown above any
+    /// modal, unless this pass has typed input or a pointer click, which go first. Returns whether
+    /// one was applied.
+    pub(crate) fn apply_access_request(&mut self) -> bool {
+        if !self.input.keys.is_empty() || !self.input.text.is_empty() || self.clicked.is_some() {
+            return false;
+        }
+        // An earlier request may have opened a modal or removed the target.
+        let floor = self.modal_floor();
+        let (id, request) = loop {
+            let Some((id, request)) = self.access_requests.pop_front() else {
+                return false;
+            };
+            let mut access = self.access.iter();
+            if access.any(|a| a.id == id && self.layers[a.node as usize] >= floor) {
+                break (id, request);
+            }
+        };
+        match request {
+            AccessRequest::Click => self.clicked = Some(id),
+            AccessRequest::Focus => {
+                self.focus = Some(id);
+                self.focus_visible = true;
+            }
+            AccessRequest::SetValue(text) => self.access_value = Some((id, text)),
+            AccessRequest::Step(key) => {
+                self.focus = Some(id);
                 self.input.keys.push(key);
             }
-            _ => return false,
         }
         true
     }
+}
+
+/// An action from assistive technology waiting for its pass.
+pub(crate) enum AccessRequest {
+    Click,
+    Focus,
+    SetValue(String),
+    /// A key the target steps with.
+    Step(Key),
 }
 
 fn actions(role: Role) -> &'static [Action] {

@@ -591,7 +591,7 @@ fn parse_key(text: &str) -> Option<KeyCode> {
 /// ctx.input.pointer = Some((120.0, 40.0));
 /// ctx.input.scroll = -24.0;
 /// ctx.input.text.push_str("hello");
-/// ctx.input.keys.push(Key::Enter);
+/// ctx.input.push_key(Key::Enter);
 /// ```
 #[derive(Debug, Default)]
 #[non_exhaustive]
@@ -640,18 +640,95 @@ pub struct Input {
     pub file_dialog: Option<(crate::Id, Vec<std::path::PathBuf>)>,
     /// Frame time, `None` for now. Fix it in tests for reproducible transitions.
     pub time: Option<crate::platform::Instant>,
+    /// The keys added with [`push_key`](Input::push_key), each with the length `text` had then.
+    key_text: Vec<(Key, usize)>,
+    /// Text and keys held back for a later pass, as in `text` and `key_text`.
+    held_text: String,
+    held_keys: Vec<(Key, usize)>,
 }
 
 impl Input {
+    /// Adds an editing key pressed after the text typed so far.
+    ///
+    /// Keys and text apply in the order they arrived: Backspace and then `x` replace the
+    /// character before the caret, and text typed after Tab goes to the next widget. Text that
+    /// follows a key is taken in a later pass of the frame, once the key has taken effect. A key
+    /// pushed onto [`keys`](Input::keys) directly comes after the text typed before the first
+    /// key added with this method.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use cpui::{Context, Key, Theme};
+    ///
+    /// let mut ctx = Context::new(Theme::light());
+    /// ctx.input.push_key(Key::Backspace);
+    /// ctx.input.text.push('x');
+    /// assert_eq!(ctx.input.keys, [Key::Backspace]);
+    /// ```
+    pub fn push_key(&mut self, key: Key) {
+        self.keys.push(key);
+        self.key_text.push((key, self.text.len()));
+    }
+
+    /// Holds back what arrived after the first key that later input has to follow: a key with
+    /// text after it, or Tab with anything after it. Space is not one, as its text comes with it.
+    /// Returns whether anything was held.
+    pub(crate) fn hold_later(&mut self) -> bool {
+        let (text, recorded) = (&self.text, &self.key_text);
+        let split = recorded.iter().enumerate().position(|(n, &(key, at))| {
+            if key == Key::Space {
+                return false;
+            }
+            let later = &recorded[n + 1..];
+            let next = (later.iter().find(|&&(k, _)| k != Key::Space)).map_or(text.len(), |k| k.1);
+            next > at || (key == Key::Tab && (!later.is_empty() || at < text.len()))
+        });
+        let Some(n) = split else {
+            return false;
+        };
+        let at = self.key_text[n].1;
+        let later = &self.key_text[n + 1..];
+        // The held keys are the last of `keys` that match them; keys pushed directly stay.
+        let mut end = self.keys.len();
+        for &(key, _) in later.iter().rev() {
+            if let Some(i) = self.keys[..end].iter().rposition(|&k| k == key) {
+                self.keys.remove(i);
+                end = i;
+            }
+        }
+        self.held_keys.extend(later.iter().map(|&(key, from)| (key, from - at)));
+        self.key_text.truncate(n + 1);
+        self.held_text.push_str(&self.text[at..]);
+        self.text.truncate(at);
+        true
+    }
+
+    /// Restores the input held back by [`hold_later`](Self::hold_later), after
+    /// [`end_frame`](Self::end_frame). Returns whether there was any.
+    pub(crate) fn release_held(&mut self) -> bool {
+        if self.held_text.is_empty() && self.held_keys.is_empty() {
+            return false;
+        }
+        std::mem::swap(&mut self.text, &mut self.held_text);
+        std::mem::swap(&mut self.key_text, &mut self.held_keys);
+        self.keys.extend(self.key_text.iter().map(|&(key, _)| key));
+        true
+    }
+
     /// Clears per-frame events. Keeps the pointer position, held state and preedit.
     pub(crate) fn end_frame(&mut self) {
         (self.pressed, self.released, self.cancel) = (false, false, false);
         self.secondary = false;
         (self.scroll, self.scroll_x, self.touch_scroll) = (0.0, 0.0, false);
         self.keys.clear();
+        self.key_text.clear();
         self.dropped.clear();
         self.file_dialog = None;
         self.shortcuts.clear();
         self.text.clear();
     }
 }
+
+#[cfg(test)]
+mod tests;

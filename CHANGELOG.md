@@ -4,8 +4,27 @@ All notable changes to CPUI are recorded here. The format follows [Keep a Change
 
 ## [Unreleased]
 
+### Added
+
+- `Renderer::scroll_next_frame` shifts unchanged pixels inside a scroll area in place across single- and multi-buffered frames.
+- `Ui::animate_with` gives a transition its own duration and curve, set with `Motion` and `Easing`, including cubic Bézier curves. (#57)
+- `Ui::clipboard_text` reads text from the clipboard. (#56)
+- `Options::max_size` limits how large the user can make a window, and `Options::always_on_top` with `Ui::set_always_on_top` keeps a window above others. (#55)
+- `Ui::scroll_to_row` scrolls a list to a row, even one far from the view, and `Ui::scroll_into_view` scrolls a widget into view without focusing it. (#54)
+- `Input::push_key` adds an editing key after the text typed so far, so frames driven by hand keep the order of keys and text. (#53)
+
+### Changed
+
+- Scrolling reuses unchanged pixels via multi-frame in-place scroll-blit, parallelizes large vertical blits and row bands, avoids redundant hover and relayout passes during touch drags and nested scrolls, and keeps scroll-blit active across virtual list and culled tree row boundaries.
+- Comboboxes search large option lists faster for queries containing Han characters. (#60)
+- Opening large combobox lists is faster when the search field is empty. (#59)
+- Searching large combobox lists is faster when labels start with ASCII text. (#58)
+- Closed, unfocused comboboxes take less time to redraw. (#50)
+
 ### Fixed
 
+- Several requests from assistive technology before the same frame each apply to their own control, in the order they arrived, instead of one replacing another or stepping the wrong slider. (#61)
+- Keys and text that arrive before the same frame take effect in the order they were typed, so Backspace no longer removes a later character, text typed after Tab goes to the next field, and text typed after Enter follows what Enter did. (#53)
 - Pressing an arrow key right after Home or End on tabs no longer lands on the wrong tab. (#52)
 
 ## [0.1.2] - 2026-11-30

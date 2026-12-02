@@ -72,8 +72,8 @@ These types have repeatedly gained fields or variants and will continue to do so
 
 | Types | How to use them |
 |---|---|
-| `Key`, `CursorIcon`, `FontError`, `FontKind`, `FontSpec`, `GenericFamily`, `Stroke`, `FileDialogKind`, `IconName` | `#[non_exhaustive]`: a `match` needs a `_ =>` arm |
-| `Response`, `TableResponse`, `FrameOutput`, `Input`, `FileDialog`, `FileFilter`, `Font`, `FontSet`, `FontStack`, `FontWeights`, `Metrics` | `#[non_exhaustive]`: read and write fields, but do not construct them by listing every field; create `Input` with `Input::default()`, `FileDialog` with `FileDialog::open_file()` and its siblings, `Font` with `Font::new`, `FontSet` with `FontSet::default()` and `FontStack` with `FontStack::proportional` or `monospaced` |
+| `Key`, `CursorIcon`, `FontError`, `FontKind`, `FontSpec`, `GenericFamily`, `Stroke`, `FileDialogKind`, `IconName`, `Easing` | `#[non_exhaustive]`: a `match` needs a `_ =>` arm |
+| `Response`, `TableResponse`, `FrameOutput`, `Input`, `FileDialog`, `FileFilter`, `Font`, `FontSet`, `FontStack`, `FontWeights`, `Metrics`, `Motion` | `#[non_exhaustive]`: read and write fields, but do not construct them by listing every field; create `Input` with `Input::default()`, `FileDialog` with `FileDialog::open_file()` and its siblings, `Font` with `Font::new`, `FontSet` with `FontSet::default()`, `FontStack` with `FontStack::proportional` or `monospaced` and `Motion` with `Motion::new` |
 | `Theme`, `Style`, `Options` | Not marked, so that `Theme { accent, ..Theme::light() }` keeps working; end the literal with `..Theme::light()`, `..Style::default()` or `..Options::default()`, or use the chained methods |
 
 Code that lists every field of `Theme`, `Style` or `Options` without a trailing `..` stops

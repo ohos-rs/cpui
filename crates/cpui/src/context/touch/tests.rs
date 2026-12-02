@@ -99,6 +99,45 @@ fn center(r: Rect) -> (f32, f32) {
 }
 
 #[test]
+fn a_combobox_opened_by_text_after_a_long_press_filters_the_first_pass() {
+    use accesskit::Role;
+
+    #[derive(Default)]
+    struct Picker(u8);
+    impl App for Picker {
+        fn ui(&mut self, ui: &mut Ui<'_>) {
+            let options = [(1, "Apple"), (2, "Cherry")];
+            ui.combobox(&mut self.0, &options).w(240);
+        }
+    }
+
+    let mut ctx = Context::new(Theme::light());
+    let mut target = Offscreen::new(400.0, 300.0, 1.0).unwrap();
+    let mut picker = Picker::default();
+    ctx.frame(&mut target, &mut picker);
+    ctx.frame(&mut target, &mut picker);
+    let field = ctx.accessibility().nodes.into_iter().find(|(_, n)| n.role() == Role::ComboBox);
+    let bounds = field.unwrap().1.bounds().unwrap();
+    ctx.input.pointer = Some((
+        ((bounds.x0 + bounds.x1) / 2.0) as f32,
+        ((bounds.y0 + bounds.y1) / 2.0) as f32,
+    ));
+    ctx.input.touch = true;
+    ctx.input.secondary = true;
+    ctx.input.text.push_str("ch");
+    ctx.begin();
+    ctx.pass(&target.renderer, &mut picker);
+    let tree = ctx.accessibility();
+    let options: Vec<_> = tree
+        .nodes
+        .iter()
+        .filter(|(_, n)| n.role() == Role::ListBoxOption)
+        .map(|(_, n)| n.label())
+        .collect();
+    assert_eq!(options, [Some("Cherry")]);
+}
+
+#[test]
 fn a_long_press_on_text_selects_the_word_without_the_context_menu() {
     let mut d = Driver::new();
     let label = d.app.label;

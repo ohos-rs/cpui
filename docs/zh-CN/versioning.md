@@ -61,8 +61,8 @@
 
 | 类型 | 做法 |
 |---|---|
-| `Key`、`CursorIcon`、`FontError`、`FontKind`、`FontSpec`、`GenericFamily`、`Stroke`、`FileDialogKind`、`IconName` | 标注 `#[non_exhaustive]`：`match` 时要写 `_ =>` 分支 |
-| `Response`、`TableResponse`、`FrameOutput`、`Input`、`FileDialog`、`FileFilter`、`Font`、`FontSet`、`FontStack`、`FontWeights`、`Metrics` | 标注 `#[non_exhaustive]`：可以读写字段，但不能写出全部字段来构造；`Input` 用 `Input::default()` 创建，`FileDialog` 用 `FileDialog::open_file()` 等创建，`Font` 用 `Font::new`，`FontSet` 用 `FontSet::default()`，`FontStack` 用 `FontStack::proportional` 或 `monospaced` |
+| `Key`、`CursorIcon`、`FontError`、`FontKind`、`FontSpec`、`GenericFamily`、`Stroke`、`FileDialogKind`、`IconName`、`Easing` | 标注 `#[non_exhaustive]`：`match` 时要写 `_ =>` 分支 |
+| `Response`、`TableResponse`、`FrameOutput`、`Input`、`FileDialog`、`FileFilter`、`Font`、`FontSet`、`FontStack`、`FontWeights`、`Metrics`、`Motion` | 标注 `#[non_exhaustive]`：可以读写字段，但不能写出全部字段来构造；`Input` 用 `Input::default()` 创建，`FileDialog` 用 `FileDialog::open_file()` 等创建，`Font` 用 `Font::new`，`FontSet` 用 `FontSet::default()`，`FontStack` 用 `FontStack::proportional` 或 `monospaced`，`Motion` 用 `Motion::new` |
 | `Theme`、`Style`、`Options` | 不标注，以便 `Theme { accent, ..Theme::light() }` 的写法继续可用；构造时须以 `..Theme::light()`、`..Style::default()`、`..Options::default()` 结尾，或用链式方法 |
 
 写出 `Theme`、`Style` 或 `Options` 的全部字段而未以 `..` 结尾的代码，在这些类型增加字段后将无法编译。这种情况不视为不兼容改动。

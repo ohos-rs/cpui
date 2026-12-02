@@ -363,3 +363,23 @@ fn reveal(ui: &mut Ui<'_>, open: &mut bool) {
     });
 }
 ```
+
+`ui.animate_with(key, target, motion)` gives one transition its own duration and curve, such as
+a page transition that follows a design specification. `Motion::new(seconds)` eases out like the
+built-in transitions; `.linear()`, `.ease_in()`, `.ease_in_out()` and
+`.cubic_bezier(x1, y1, x2, y2)` choose another curve. A change across the whole range, 0 to 1,
+takes the given seconds, and a theme with `motion` 0 turns these transitions off too.
+
+```rust
+use cpui::{Motion, Rect, Ui};
+
+fn slide(ui: &mut Ui<'_>, open: &mut bool) {
+    ui.checkbox(open, "Show panel");
+    let motion = Motion::new(0.18).cubic_bezier(0.2, 0.0, 0.0, 1.0);
+    let t = ui.animate_with("panel", if *open { 1.0 } else { 0.0 }, motion);
+    ui.canvas(200, 8).paint(|p| {
+        let accent = p.theme().accent;
+        p.rect(Rect::new(0.0, 0.0, 200.0 * t, 8.0), accent);
+    });
+}
+```

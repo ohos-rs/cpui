@@ -2,9 +2,12 @@
 
 mod common;
 
+use std::cell::Cell;
+use std::fmt;
+
 use common::Driver;
 use cpui::accesskit::Role;
-use cpui::{App, Key, Ui};
+use cpui::{App, Key, Sizing, Ui};
 
 const FRUITS: [(u8, &str); 5] = [
     (1, "Apple"),
@@ -29,14 +32,14 @@ impl App for Page {
     }
 }
 
-fn options(d: &Driver<Page>) -> Vec<String> {
+fn options(d: &Driver<impl App>) -> Vec<String> {
     (d.nodes().into_iter())
         .filter(|(_, n)| n.role() == Role::ListBoxOption)
         .map(|(_, n)| n.label().unwrap().to_owned())
         .collect()
 }
 
-fn open(d: &mut Driver<Page>) {
+fn open(d: &mut Driver<impl App>) {
     let trigger = d.first(Role::ComboBox);
     d.click_node(&trigger);
     d.frame();
@@ -51,6 +54,81 @@ fn it_shows_the_placeholder_until_a_value_matches() {
     d.app.fruit = 3;
     d.frame();
     assert_eq!(d.first(Role::ComboBox).value(), Some("Banana"));
+}
+
+#[test]
+fn a_closed_unfocused_combobox_skips_match_formatting() {
+    struct Label {
+        text: &'static str,
+        formats: Cell<usize>,
+    }
+
+    impl fmt::Display for Label {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            self.formats.set(self.formats.get() + 1);
+            f.write_str(self.text)
+        }
+    }
+
+    struct Picker {
+        selected: Vec<u8>,
+        multiple: bool,
+        width: Option<Sizing>,
+        options: [(u8, Label); 2],
+    }
+
+    impl App for Picker {
+        fn ui(&mut self, ui: &mut Ui<'_>) {
+            ui.column().w(260).children(|ui| {
+                let field = if self.multiple {
+                    ui.multi_combobox(&mut self.selected, &self.options)
+                } else {
+                    ui.combobox(&mut self.selected[0], &self.options)
+                };
+                field.when_some(self.width, |field, width| field.w(width));
+            });
+        }
+    }
+
+    for (width, multiple, formats) in [
+        (Some(Sizing::Fixed(200.0)), false, 0),
+        (Some(Sizing::FILL), false, 0),
+        (Some(Sizing::Percent(0.75)), false, 0),
+        (None, true, 0),
+        (None, false, 1), // Automatic width still checks its measurement cache.
+    ] {
+        let mut d = Driver::new(Picker {
+            selected: vec![1],
+            multiple,
+            width,
+            options: [(1, "Apple"), (2, "Pear")].map(|(id, text)| {
+                (
+                    id,
+                    Label {
+                        text,
+                        formats: Cell::new(0),
+                    },
+                )
+            }),
+        });
+        d.app.options[1].1.formats.set(0);
+        d.frame();
+        let field = d.first(Role::ComboBox);
+        assert_eq!(field.is_expanded(), Some(false));
+        assert_eq!(
+            d.app.options[1].1.formats.get(),
+            formats,
+            "unselected label formats with width {width:?}, multiple: {multiple}"
+        );
+
+        d.app.options[1].1.text = "Green pear";
+        d.click_node(&field);
+        d.frame();
+        let pear = d.node(Role::ListBoxOption, "Green pear");
+        d.click_node(&pear);
+        let expected: &[u8] = if multiple { &[1, 2] } else { &[2] };
+        assert_eq!(d.app.selected, expected);
+    }
 }
 
 #[test]
@@ -77,6 +155,125 @@ fn typing_filters_the_options_ignoring_case() {
         (0, 0),
         "filtering does not change the value"
     );
+}
+
+#[test]
+fn composing_does_not_filter_until_mixed_text_is_committed() {
+    #[derive(Default)]
+    struct Picker {
+        selected: u8,
+    }
+
+    impl App for Picker {
+        fn ui(&mut self, ui: &mut Ui<'_>) {
+            ui.button("Other");
+            ui.combobox(
+                &mut self.selected,
+                &[
+                    (1, "工具Tool"),
+                    (2, "Tool软件Kit"),
+                    (3, "TOOL软件下载"),
+                    (4, "tool"),
+                ],
+            );
+        }
+    }
+
+    let mut d = Driver::new(Picker::default());
+    open(&mut d);
+    d.type_text("tOOL");
+    d.frame();
+    assert_eq!(
+        options(&d),
+        ["工具Tool", "Tool软件Kit", "TOOL软件下载", "tool"]
+    );
+
+    let preedit = "ruanjian";
+    d.ctx.input.preedit = preedit.to_owned();
+    d.ctx.input.preedit_cursor = Some((preedit.len(), preedit.len()));
+    assert!(d.frame().ime);
+    assert_eq!(d.first(Role::ComboBox).value(), Some("tOOL"));
+    assert_eq!(
+        options(&d),
+        ["工具Tool", "Tool软件Kit", "TOOL软件下载", "tool"]
+    );
+
+    d.ctx.input.preedit.clear();
+    d.ctx.input.preedit_cursor = None;
+    d.type_text("软件");
+    d.frame();
+    assert_eq!(options(&d), ["Tool软件Kit", "TOOL软件下载"]);
+
+    d.type_text("kIT");
+    d.frame();
+    assert_eq!(options(&d), ["Tool软件Kit"]);
+    d.key(Key::Enter);
+    assert_eq!(d.app.selected, 2);
+}
+
+#[test]
+fn keys_the_list_takes_leave_the_typing_order_intact() {
+    let mut d = Driver::new(Page::default());
+    open(&mut d);
+    // In one frame: the list takes Down, and Backspace still removes the `x` typed before it.
+    d.ctx.input.text.push_str("ap");
+    d.ctx.input.push_key(Key::Down);
+    d.ctx.input.text.push('x');
+    d.ctx.input.push_key(Key::Backspace);
+    d.ctx.input.text.push('r');
+    d.frame();
+    d.frame();
+    assert_eq!(d.first(Role::ComboBox).value(), Some("apr"));
+}
+
+#[test]
+fn han_queries_match_contiguous_text_in_mixed_labels() {
+    #[derive(Default)]
+    struct Picker(usize);
+
+    impl App for Picker {
+        fn ui(&mut self, ui: &mut Ui<'_>) {
+            ui.button("Other");
+            ui.combobox(
+                &mut self.0,
+                &[
+                    (1, "工具Kit"),
+                    (2, "工具CATALOG"),
+                    (3, "工Tool具"),
+                    (4, "Device工具Kit"),
+                ],
+            )
+            .w(200);
+        }
+    }
+
+    let mut d = Driver::new(Picker::default());
+    let field = d.first(Role::ComboBox);
+    d.click_node(&field);
+    d.frame();
+
+    let preedit = "gongju";
+    d.ctx.input.preedit = preedit.to_owned();
+    d.ctx.input.preedit_cursor = Some((preedit.len(), preedit.len()));
+    assert!(d.frame().ime);
+    assert_eq!(d.first(Role::ListBox).size_of_set(), Some(4));
+    d.ctx.input.preedit.clear();
+    d.ctx.input.preedit_cursor = None;
+
+    let labels = |d: &Driver<Picker>| -> Vec<_> {
+        d.nodes()
+            .into_iter()
+            .filter(|(_, node)| node.role() == Role::ListBoxOption)
+            .map(|(_, node)| node.label().unwrap().to_owned())
+            .collect()
+    };
+    d.type_text("工具");
+    assert_eq!(labels(&d), ["工具Kit", "工具CATALOG", "Device工具Kit"]);
+    d.type_text("kIT");
+    assert_eq!(labels(&d), ["工具Kit", "Device工具Kit"]);
+    d.key(Key::Down);
+    d.key(Key::Enter);
+    assert_eq!(d.app.0, 4);
 }
 
 #[test]
@@ -227,10 +424,22 @@ fn several_options_are_chosen_and_removed() {
     assert_eq!(d.app.changes, 6);
 }
 
+struct NumberedLabel {
+    number: usize,
+    formats: Cell<usize>,
+}
+
+impl fmt::Display for NumberedLabel {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.formats.set(self.formats.get() + 1);
+        write!(f, "Option {}", self.number)
+    }
+}
+
 /// A combobox of a thousand options.
 struct Thousand {
     value: usize,
-    options: Vec<(usize, String)>,
+    options: Vec<(usize, NumberedLabel)>,
 }
 
 impl App for Thousand {
@@ -241,12 +450,30 @@ impl App for Thousand {
 }
 
 #[test]
-fn a_long_list_builds_the_options_near_view_and_follows_the_keyboard() {
-    let options = (0..1000).map(|i| (i, format!("Option {i}"))).collect();
+fn a_long_list_builds_and_formats_the_options_near_view_and_follows_the_keyboard() {
+    let options = (0..1000)
+        .map(|i| {
+            (
+                i,
+                NumberedLabel {
+                    number: i,
+                    formats: Cell::new(0),
+                },
+            )
+        })
+        .collect();
     let mut d = Driver::new(Thousand { value: 0, options });
     let trigger = d.first(Role::ComboBox);
     d.click_node(&trigger);
     d.frame();
+    assert_eq!(d.first(Role::ListBox).size_of_set(), Some(1000));
+    for (_, label) in &d.app.options {
+        label.formats.set(0);
+    }
+    d.frame();
+    let formats: usize = d.app.options.iter().map(|(_, label)| label.formats.get()).sum();
+    assert!(formats < 60, "formatted {formats} labels");
+
     let built = |d: &Driver<Thousand>| {
         let nodes = d.nodes().into_iter();
         nodes.filter(|(_, n)| n.role() == Role::ListBoxOption).count()
@@ -256,6 +483,29 @@ fn a_long_list_builds_the_options_near_view_and_follows_the_keyboard() {
         d.key(Key::Down);
     }
     assert!(built(&d) < 60);
+    assert_eq!(
+        d.node(Role::ListBoxOption, "Option 100").position_in_set(),
+        Some(100)
+    );
+    d.key(Key::Enter);
+    assert_eq!(d.app.value, 100);
+
+    // Opening with a selection further down and then clearing a query both restore all rows.
+    d.key(Key::Down);
+    assert_eq!(
+        d.node(Role::ListBoxOption, "Option 100").is_selected(),
+        Some(true)
+    );
+    d.type_text("999");
+    d.frame();
+    assert_eq!(d.first(Role::ListBox).size_of_set(), Some(1));
+    for _ in 0..3 {
+        d.key(Key::Backspace);
+    }
+    assert_eq!(d.first(Role::ListBox).size_of_set(), Some(1000));
+    d.app.options.clear();
+    d.frame();
+    assert_eq!(d.first(Role::ListBox).size_of_set(), Some(0));
     d.key(Key::Enter);
     assert_eq!(d.app.value, 100);
 }

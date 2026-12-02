@@ -248,10 +248,10 @@ CPUI 仓库中的 `tools/mobile-gallery/ios` 就是这样的工程，用于构�
 与桌面平台的区别：
 
 - 入口是库中的一个函数，而不是 `main`（见下文）。
-- 窗口始终占满屏幕。`Options::size`、`position`、`min_size` 和 `icon` 不生效，内容限制在安全区内。
+- 窗口始终占满屏幕。`Options::size`、`position`、`min_size`、`max_size`、`always_on_top` 和 `icon` 不生效，内容限制在安全区内。
 - 文字输入通过系统键盘，包括其输入法。
 - 字母键盘的联想和自动更正已关闭。
-- 用户通过 CPUI 的触摸编辑菜单粘贴从其他应用复制的文字时，iOS 会请求授权。只有系统自身的编辑菜单和粘贴按钮不会触发该提示。
+- 用户通过 CPUI 的触摸编辑菜单粘贴从其他应用复制的文字，或应用用 `ui.clipboard_text()` 读取这类文字时，iOS 会请求授权。只有系统自身的编辑菜单和粘贴按钮不会触发该提示。
 
 ### 工具
 
@@ -381,7 +381,7 @@ CPUI 仓库中的 `tools/mobile-gallery/android` 就是这样的工程，用于�
 与桌面平台的区别：
 
 - 入口是库中的 `android_main`，而不是 `main`（见下文）。
-- 窗口始终占满屏幕。`Options::size`、`position`、`min_size` 和 `icon` 不生效，内容会避开系统栏、刘海和键盘。
+- 窗口始终占满屏幕。`Options::size`、`position`、`min_size`、`max_size`、`always_on_top` 和 `icon` 不生效，内容会避开系统栏、刘海和键盘。
 - 应用进入后台时，窗口和渲染器会被释放。界面状态会保留，回到前台时重建窗口。
 - 只有清单中的 Activity 为 `dev.cpui.CpuiActivity` 时，文字输入才通过系统键盘及其输入法。使用原生 `NativeActivity` 时仍能收到按键事件，但无法输入拼音等需要组字的文字。
 - 字母键盘的联想和自动更正已关闭，与 iOS 相同。

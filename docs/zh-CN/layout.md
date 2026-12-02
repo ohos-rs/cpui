@@ -269,6 +269,8 @@ fn suggestions(ui: &mut Ui<'_>, items: &[&str]) {
 
 行数多且行高相同时，使用 `ui.list(行数).row_height(行高).show(|ui, row| …)`，它只构建可见的行。带表头的数据使用 `ui.table`，其表体同样只构建可见的行。
 
+需要从代码里滚动时，`ui.scroll_into_view(&response)` 把一个控件滚进可见区域，不改变焦点；`ui.scroll_to_row(&list, row)` 让列表显示指定的行，即使那一行离当前位置很远、还没有构建。两者都只滚动到刚好可见，并在当帧生效。
+
 ## 7. 浮层
 
 `ui.overlay(位置)` 声明一个浮于其他内容之上的容器。它不占用父容器的空间，不受父容器裁剪，超出窗口时会被移回窗口内。位置由 `Place` 指定：

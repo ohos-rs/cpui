@@ -300,12 +300,13 @@ The CPUI repository contains such a project for its component gallery in
 Differences from the desktop:
 
 - The entry point is a library function, not `main` (see below).
-- The window always fills the screen. `Options::size`, `position`, `min_size` and `icon` are
-  ignored, and content stays within the safe area.
+- The window always fills the screen. `Options::size`, `position`, `min_size`, `max_size`,
+  `always_on_top` and `icon` are ignored, and content stays within the safe area.
 - Text input goes through the system keyboard, including its input methods.
 - Suggestions and autocorrect on letter keyboards are disabled.
-- When the user pastes text copied from another app through CPUI's touch edit menu, iOS asks for
-  permission. Only the system's own edit menu and paste button avoid the prompt.
+- When the user pastes text copied from another app through CPUI's touch edit menu, or the app
+  reads it with `ui.clipboard_text()`, iOS asks for permission. Only the system's own edit menu
+  and paste button avoid the prompt.
 
 ### Tools
 
@@ -449,8 +450,9 @@ The CPUI repository contains such a project for its component gallery in
 Differences from the desktop:
 
 - The entry point is `android_main` in a library, not `main` (see below).
-- The window always fills the screen. `Options::size`, `position`, `min_size` and `icon` are
-  ignored, and content stays clear of the system bars, the display cutout and the keyboard.
+- The window always fills the screen. `Options::size`, `position`, `min_size`, `max_size`,
+  `always_on_top` and `icon` are ignored, and content stays clear of the system bars, the
+  display cutout and the keyboard.
 - While the app is in the background, its window and renderer are released. The interface state
   is kept, and the window is recreated when the app returns to the foreground.
 - Text input goes through the system keyboard and its input methods only if the manifest names

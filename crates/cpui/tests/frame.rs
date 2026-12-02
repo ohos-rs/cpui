@@ -142,6 +142,27 @@ fn arrow_keys_and_enter_choose_a_menu_item() {
 }
 
 #[test]
+fn always_on_top_requests_reach_the_frame_they_were_made_in() {
+    struct Pin(Option<bool>);
+    impl App for Pin {
+        fn ui(&mut self, ui: &mut Ui<'_>) {
+            if let Some(pinned) = self.0.take() {
+                ui.set_always_on_top(pinned);
+            }
+        }
+    }
+    let mut r = Offscreen::new(100.0, 100.0, 1.0).unwrap();
+    let mut ctx = Context::new(Theme::light());
+    let mut app = Pin(None);
+    assert_eq!(ctx.frame(&mut r, &mut app).always_on_top, None);
+    app.0 = Some(true);
+    assert_eq!(ctx.frame(&mut r, &mut app).always_on_top, Some(true));
+    assert_eq!(ctx.frame(&mut r, &mut app).always_on_top, None, "sent once");
+    app.0 = Some(false);
+    assert_eq!(ctx.frame(&mut r, &mut app).always_on_top, Some(false));
+}
+
+#[test]
 fn dropped_files_and_fullscreen_requests_pass_through() {
     struct Drop(Vec<std::path::PathBuf>, bool);
     impl App for Drop {

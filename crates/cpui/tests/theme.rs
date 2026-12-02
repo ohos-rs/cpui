@@ -1,6 +1,7 @@
-//! Themes: choice by appearance, changes during a build and interaction in custom widgets.
+//! Themes: choice by appearance, changes during a build, interaction in custom widgets and
+//! transitions with their own motion.
 
-use cpui::{App, Appearance, Color, Context, Offscreen, Rect, Theme, Ui};
+use cpui::{App, Appearance, Color, Context, Motion, Offscreen, Rect, Theme, Ui};
 
 fn target() -> Offscreen {
     Offscreen::new(300.0, 200.0, 1.0).expect("offscreen target")
@@ -330,4 +331,67 @@ fn a_set_font_size_is_the_same_on_every_platform() {
     );
     let default = sizes(Theme::light());
     assert!(default == standard || default == mac, "{default:?}");
+}
+
+/// Records each frame's value of a transition to `target`.
+struct Eased {
+    motion: Motion,
+    target: f32,
+    shown: Vec<f32>,
+}
+
+impl App for Eased {
+    fn ui(&mut self, ui: &mut Ui<'_>) {
+        let t = ui.animate_with("value", self.target, self.motion);
+        self.shown.push(t);
+    }
+}
+
+/// The values shown from 0 toward 1 in frames 20 ms apart, with `theme`.
+fn eased(theme: Theme, motion: Motion, frames: u64) -> (Vec<f32>, bool) {
+    let mut target = target();
+    let mut ctx = Context::new(theme);
+    let start = std::time::Instant::now();
+    let mut app = Eased {
+        motion,
+        target: 0.0,
+        shown: Vec::new(),
+    };
+    ctx.input.time = Some(start);
+    ctx.frame(&mut target, &mut app);
+    app.target = 1.0;
+    let mut repaint = false;
+    for frame in 1..=frames {
+        ctx.input.time = Some(start + std::time::Duration::from_millis(20 * frame));
+        app.shown.clear();
+        repaint = ctx.frame(&mut target, &mut app).repaint;
+    }
+    (app.shown, repaint)
+}
+
+#[test]
+fn a_transition_takes_its_own_duration() {
+    // The first frame after a still one advances by a 60 Hz frame, the rest by 20 ms each.
+    let motion = Motion::new(0.2).linear();
+    let (before_end, repaint) = eased(Theme::light(), motion, 10);
+    assert!(before_end[0] < 1.0 && repaint, "{before_end:?}");
+    let (at_end, repaint) = eased(Theme::light(), motion, 11);
+    assert_eq!(at_end, [1.0]);
+    assert!(!repaint, "no redraws once it arrives");
+}
+
+#[test]
+fn a_transition_follows_its_curve() {
+    let first = |motion| eased(Theme::light(), motion, 1).0[0];
+    let linear = first(Motion::new(0.2).linear());
+    assert!(first(Motion::new(0.2).ease_in()) < linear);
+    assert!(first(Motion::new(0.2).ease_out()) > linear);
+    assert!(first(Motion::new(0.2).cubic_bezier(0.9, 0.0, 1.0, 0.1)) < linear);
+}
+
+#[test]
+fn a_theme_without_motion_turns_transitions_off() {
+    let (shown, repaint) = eased(still().0, Motion::new(0.5).ease_in_out(), 1);
+    assert_eq!(shown, [1.0]);
+    assert!(!repaint);
 }

@@ -117,6 +117,16 @@ fn text_and_editing_keys_reach_only_the_focused_widget() {
 }
 
 #[test]
+fn a_canvas_sees_keys_and_text_in_the_order_they_arrived() {
+    let mut d = notes(true);
+    d.ctx.input.text.push_str("ab");
+    d.ctx.input.push_key(Key::Backspace);
+    d.ctx.input.text.push('c');
+    d.frame();
+    assert_eq!(d.app.note, "ac");
+}
+
+#[test]
 fn moving_focus_away_turns_the_input_method_off() {
     let mut d = notes(true);
     assert!(d.frame().ime);

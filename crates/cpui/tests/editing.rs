@@ -116,6 +116,138 @@ fn select_all_then_typing_replaces_everything() {
 }
 
 #[test]
+fn keys_and_text_apply_in_the_order_they_arrived() {
+    // Each step is a key or text, delivered in one frame or one per frame.
+    enum Step {
+        Key(Key),
+        Text(&'static str),
+    }
+    use Step::{Key as K, Text as T};
+    for (steps, expected) in [
+        (&[K(Key::Backspace), T("x")][..], "Ax"),
+        (&[T("x"), K(Key::Backspace)], "AB"),
+        (
+            &[T("x"), K(Key::Left), T("y"), K(Key::End), T("z")],
+            "AByxz",
+        ),
+        (
+            &[
+                K(Key::Backspace),
+                K(Key::Backspace),
+                T("xy"),
+                K(Key::Backspace),
+            ],
+            "x",
+        ),
+        // Space arrives both as a key and as text.
+        (&[K(Key::Backspace), K(Key::Space), T(" "), T("x")], "A x"),
+    ] {
+        for split in [false, true] {
+            let mut d = Driver::new("AB", false);
+            d.focus();
+            d.keys(&[Key::End]);
+            for step in steps {
+                match step {
+                    K(key) => d.ctx.input.push_key(*key),
+                    T(text) => d.ctx.input.text.push_str(text),
+                }
+                if split {
+                    d.frame();
+                }
+            }
+            d.frame();
+            assert_eq!(d.app.value, expected, "split: {split}");
+        }
+    }
+}
+
+#[test]
+fn input_beyond_the_passes_of_a_frame_waits_for_the_next() {
+    let mut d = Driver::new("AB", false);
+    d.focus();
+    d.keys(&[Key::End]);
+    for c in ['a', 'b', 'c', 'd', 'e'] {
+        d.ctx.input.text.push(c);
+        d.ctx.input.push_key(Key::Backspace);
+    }
+    d.ctx.input.text.push('f');
+    let out = d.ctx.frame(&mut d.r, &mut d.app);
+    assert!(out.repaint, "the rest is drawn right away");
+    assert_ne!(d.app.value, "ABf");
+    d.frame();
+    d.frame();
+    assert_eq!(d.app.value, "ABf");
+}
+
+#[test]
+fn keys_pushed_directly_come_after_the_frames_text() {
+    let mut d = Driver::new("AB", false);
+    d.focus();
+    d.keys(&[Key::End]);
+    d.ctx.input.keys.push(Key::Backspace);
+    d.ctx.input.text.push('x');
+    d.frame();
+    assert_eq!(d.app.value, "AB");
+}
+
+/// Three inputs; Enter in the first sends its text and empties it.
+#[derive(Default)]
+struct Chat {
+    inputs: [String; 3],
+    sent: Vec<String>,
+}
+
+impl App for Chat {
+    fn ui(&mut self, ui: &mut Ui<'_>) {
+        ui.container(Style::column().p(20).gap(10).w(320)).children(|ui| {
+            let [first, second, third] = &mut self.inputs;
+            if ui.text_input(first).autofocus().response().submitted() {
+                self.sent.push(std::mem::take(first));
+            }
+            ui.text_input(second);
+            ui.text_input(third);
+        });
+    }
+}
+
+fn chat() -> (Offscreen, Context, Chat) {
+    let (mut r, mut ctx, mut app) = (
+        Offscreen::new(400.0, 300.0, 1.0).unwrap(),
+        Context::new(Theme::light()),
+        Chat::default(),
+    );
+    ctx.frame(&mut r, &mut app);
+    ctx.frame(&mut r, &mut app);
+    (r, ctx, app)
+}
+
+#[test]
+fn text_typed_after_tab_goes_to_the_next_input() {
+    let (mut r, mut ctx, mut app) = chat();
+    for (i, text) in ["a", "b", "c"].into_iter().enumerate() {
+        if i > 0 {
+            ctx.input.push_key(Key::Tab);
+        }
+        ctx.input.text.push_str(text);
+    }
+    ctx.frame(&mut r, &mut app);
+    assert_eq!(app.inputs, ["a", "b", "c"]);
+}
+
+#[test]
+fn text_typed_after_enter_follows_what_enter_did() {
+    let (mut r, mut ctx, mut app) = chat();
+    ctx.input.text.push_str("hi");
+    ctx.input.push_key(Key::Enter);
+    ctx.input.text.push('x');
+    ctx.frame(&mut r, &mut app);
+    assert_eq!(
+        (app.sent.as_slice(), app.inputs[0].as_str()),
+        (&["hi".to_owned()][..], "x")
+    );
+}
+
+#[test]
 fn shift_arrows_select_and_words_move_by_word() {
     let mut d = Driver::new("hello big world", false);
     d.focus();

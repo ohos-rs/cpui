@@ -879,3 +879,80 @@ fn cell_text_stays_in_its_cells() {
         "{left} {right} {middle}"
     );
 }
+
+#[test]
+fn plan_partial_combines_scroll_blits_across_rotating_buffers() {
+    let all = IRect::new(0, 0, 200, 400);
+    let scroll_rect = IRect::new(0, 40, 200, 360);
+    let mut strip20 = Region::EMPTY;
+    strip20.add(IRect::new(0, 380, 200, 20));
+    let mut strip15 = Region::EMPTY;
+    strip15.add(IRect::new(0, 385, 200, 15));
+    let mut strip10 = Region::EMPTY;
+    strip10.add(IRect::new(0, 390, 200, 10));
+
+    // Triple-buffered (`age == 3`): three consecutive downward scrolls coalesce into one blit
+    // of -45 px and one 45 px exposed bottom strip.
+    let history = [
+        Some(FrameHistory {
+            damage: strip15,
+            scroll: Some((scroll_rect, 0, -15)),
+        }),
+        Some(FrameHistory {
+            damage: strip20,
+            scroll: Some((scroll_rect, 0, -20)),
+        }),
+        None,
+        None,
+    ];
+    let (region, blit) = plan_partial(
+        strip10,
+        Some((scroll_rect, 0, -10)),
+        Some(3),
+        false,
+        all,
+        &history,
+    )
+    .expect("partial plan");
+    assert_eq!(blit, Some((scroll_rect, 0, -45)));
+    let rects: Vec<_> = region.iter().copied().collect();
+    assert_eq!(rects, vec![IRect::new(0, 355, 200, 45)]);
+
+    // Post-scroll catch-up frame (`scroll == None`, `age == 2`) still blits the older buffer.
+    let mut thumb = Region::EMPTY;
+    thumb.add(IRect::new(190, 80, 8, 40));
+    let (region, blit) = plan_partial(thumb, None, Some(2), false, all, &history).expect("plan");
+    assert_eq!(blit, Some((scroll_rect, 0, -15)));
+    assert_eq!(region.area(), 200 * 15 + 8 * 40);
+
+    // Direction reversal whose net shift cancels (`total_dy == 0`) skips the blit while keeping
+    // the exposed top strip damaged.
+    let mut top15 = Region::EMPTY;
+    top15.add(IRect::new(0, 40, 200, 15));
+    let (region, blit) = plan_partial(
+        top15,
+        Some((scroll_rect, 0, 15)),
+        Some(2),
+        false,
+        all,
+        &history,
+    )
+    .expect("plan");
+    assert_eq!(blit, None);
+    let rects: Vec<_> = region.iter().copied().collect();
+    assert_eq!(rects, vec![IRect::new(0, 40, 200, 15)]);
+
+    // Mixed scroll rects across missed frames fall back without blitting and cover both rects.
+    let inner = IRect::new(10, 100, 180, 120);
+    let (region, blit) = plan_partial(
+        strip10,
+        Some((inner, 0, -10)),
+        Some(2),
+        false,
+        all,
+        &history,
+    )
+    .expect("plan");
+    assert_eq!(blit, None);
+    assert!(region.area() >= scroll_rect.pixels() as i64);
+}
