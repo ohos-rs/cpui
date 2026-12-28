@@ -187,14 +187,22 @@ impl Presenter {
         if (buffer_width, buffer_height) != (width, height) || stride < width {
             return true;
         }
-        let partial = self.partial && !invalidated(&self.window);
+        // OpenHarmony 的 softbuffer 后端不会稳定报告“上一帧缓冲区仍可复用”的语义。
+        // 若把它当作带 age 的缓冲区，动画控件（例如 spinner）只会重绘局部区域，旧帧
+        // 的图标残影就会留在窗口里。因此 OHOS 每帧都按完整缓冲区处理，牺牲少量局部
+        // 重绘性能换取正确的帧内容。
+        let partial = self.partial && !invalidated(&self.window) && !cfg!(target_env = "ohos");
         // Buffer age; 0 means unknown. `softbuffer` does not count the frames [`Wire`] draws,
         // whose pixels stay in the buffer.
         #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
         let held = self.wire.as_ref().is_some_and(|wire| wire.holds());
         #[cfg(not(all(target_os = "linux", not(target_env = "ohos"))))]
         let held = false;
-        let age = u32::from(buffer.age()).max(u32::from(held));
+        let age = if cfg!(target_env = "ohos") {
+            0
+        } else {
+            u32::from(buffer.age()).max(u32::from(held))
+        };
         let painted = {
             let pixels = buffer.pixels();
             // SAFETY: `softbuffer::Pixel` is a 4-byte, 4-aligned C representation with the same
