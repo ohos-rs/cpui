@@ -228,7 +228,7 @@ impl<'u, 'a> Resizable<'u, 'a> {
         let id = ui.next_id(Kind::Container);
         let handle = id.with("handle");
         let disabled = ui.disabled;
-        let whole = ui.ctx.full_rect_of(id);
+        let whole = ui.ctx.local_rect_of(id);
         // The maximum also leaves the other pane its minimum.
         let extent = whole.map(|r| if vertical { r.h } else { r.w });
         let room = extent.map_or(f32::INFINITY, |e| e - HANDLE - min_rest.unwrap_or(min));
@@ -258,11 +258,12 @@ impl<'u, 'a> Resizable<'u, 'a> {
                 };
             }
         }
-        if let (Some((x, y)), Some(r), Some(extent)) = (ui.ctx.input.pointer, whole, extent) {
+        if let (Some((x, y)), Some(r), Some(extent)) = (ui.ctx.local_pointer_for(id), whole, extent)
+        {
             let along = if vertical { y - r.y } else { x - r.x };
             // Where on the divider it was grabbed, so that it does not jump to the pointer.
             if ui.ctx.input.pressed && ui.ctx.hot == Some(handle) {
-                let at = response.last_rect;
+                let at = ui.ctx.local_rect_of(handle).unwrap_or(response.last_rect);
                 let grab = if vertical { y - at.y } else { x - at.x };
                 ui.local_mut((id, "grab"), || grab, |kept| *kept = grab);
             }

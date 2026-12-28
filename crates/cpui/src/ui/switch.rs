@@ -127,7 +127,16 @@ impl Widget for Switch<'_> {
             // The ring goes around the track, not the label.
             Style::default().w(TRACK_WIDTH).h(20).rounded(10).focus_ring(&theme, ring),
             (0.0, 0.0),
-            Content::Switch { on, hover, press },
+            Content::Switch {
+                on,
+                hover,
+                press,
+                thumb: if on >= 1.0 {
+                    theme.accent_foreground
+                } else {
+                    theme.switch_thumb_off.mix(theme.accent_foreground, on)
+                },
+            },
         );
         ui.text_leaf_range(self.text.clone(), theme.font_size, theme.foreground, false);
         ui.ctx.tree.close();

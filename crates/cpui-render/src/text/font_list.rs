@@ -2,7 +2,7 @@
 //!
 //! macOS asks CoreText; other platforms read the name tables of font files.
 
-use std::sync::OnceLock;
+use std::sync::{OnceLock, PoisonError, RwLock};
 
 use skrifa::Font;
 #[cfg(any(not(target_vendor = "apple"), test))]
@@ -30,17 +30,28 @@ use super::font_path::{FontFile, normalize};
 pub struct FontFamily {
     /// The family name, usable as [`FontSpec::Name`](crate::FontSpec::Name).
     pub name: String,
+    /// The other names the family goes by, such as its localized family names and its PostScript
+    /// name. A font resolves by any of them, as it does by `name`.
+    pub aliases: Vec<String>,
     /// Whether the family is monospaced.
     pub monospaced: bool,
     /// File of the regular face.
     pub(crate) file: FontFile,
 }
 
+impl FontFamily {
+    /// Whether `normalized` is this family's name or one of its aliases.
+    fn matches(&self, normalized: &str) -> bool {
+        normalize(&self.name) == normalized
+            || self.aliases.iter().any(|alias| normalize(alias) == normalized)
+    }
+}
+
 /// Returns the installed font families, sorted by name ignoring case.
 ///
 /// The first call reads font files and can be slow, so make it on a background thread. The result
-/// is cached: fonts installed while running appear after a restart. On Linux with fontconfig,
-/// only the fonts it lists appear.
+/// is cached; [`refresh_installed_fonts`] reads them again, for fonts installed while the app
+/// runs. On Linux with fontconfig, only the fonts it lists appear.
 ///
 /// # Examples
 ///
@@ -53,17 +64,49 @@ pub struct FontFamily {
 /// });
 /// ```
 pub fn installed_fonts() -> &'static [FontFamily] {
-    static FONTS: OnceLock<Vec<FontFamily>> = OnceLock::new();
-    FONTS.get_or_init(|| sorted(list()))
+    let cached = *cache().read().unwrap_or_else(PoisonError::into_inner);
+    cached.unwrap_or_else(refresh_installed_fonts)
 }
 
-/// Returns the family whose [`normalize`]d name equals that of `name`.
+/// Reads the installed fonts again and returns the new list, which [`installed_fonts`] then
+/// returns: for fonts installed while the app runs, such as by a font manager.
+///
+/// Reading them is slow, so call it when fonts may have changed, not every frame. A list a
+/// previous call returned stays valid, as callers may still hold it, so each refresh keeps its
+/// own.
+///
+/// # Examples
+///
+/// ```
+/// // After the user installs a font, its family shows up.
+/// let families = cpui_render::refresh_installed_fonts();
+/// println!("{} families", families.len());
+/// ```
+pub fn refresh_installed_fonts() -> &'static [FontFamily] {
+    let families: &'static [FontFamily] = Box::leak(sorted(list()).into_boxed_slice());
+    *cache().write().unwrap_or_else(PoisonError::into_inner) = Some(families);
+    families
+}
+
+/// The list [`installed_fonts`] returns, once it has been read.
+fn cache() -> &'static RwLock<Option<&'static [FontFamily]>> {
+    static FONTS: OnceLock<RwLock<Option<&'static [FontFamily]>>> = OnceLock::new();
+    FONTS.get_or_init(|| RwLock::new(None))
+}
+
+/// Returns the family whose [`normalize`]d name, or that of one of its aliases, equals that of
+/// `name`.
 pub(crate) fn find_family(name: &str) -> Option<&'static FontFamily> {
     let target = normalize(name);
     if target.is_empty() {
         return None;
     }
-    installed_fonts().iter().find(|family| normalize(&family.name) == target)
+    let families = installed_fonts();
+    // A family goes by its own name before one that only answers to it in another language.
+    families
+        .iter()
+        .find(|family| normalize(&family.name) == target)
+        .or_else(|| families.iter().find(|family| family.matches(&target)))
 }
 
 /// Sorts by name, keeping one of each normalized name.
@@ -81,13 +124,23 @@ fn list() -> Vec<FontFamily> {
 
     apple_families()
         .into_iter()
-        .chain(["SF Mono".to_owned(), "SF Pro".to_owned()])
+        .chain(
+            [
+                "SF Mono",
+                "SF Pro",
+                "SF Pro Rounded",
+                "SF Compact",
+                "New York",
+            ]
+            .map(str::to_owned),
+        )
         .filter(|name| !name.starts_with('.'))
         .filter_map(|name| {
             let file = exact_font(&name)?;
             let monospaced = file_is_monospace(&file);
             Some(FontFamily {
                 name,
+                aliases: Vec::new(),
                 monospaced,
                 file,
             })
@@ -142,6 +195,7 @@ fn scan<'a>(paths: impl Iterator<Item = &'a std::path::PathBuf>) -> Vec<FontFami
             }
             let rank = regular_rank(&font);
             let family = FontFamily {
+                aliases: aliases(&font, &name),
                 name: name.clone(),
                 monospaced: is_monospace(&font),
                 file: FontFile {
@@ -166,6 +220,28 @@ pub(super) fn family_name(font: &Font) -> Option<String> {
     let name = super::font::family(font)?;
     let name = name.trim();
     (!name.is_empty()).then(|| name.to_owned())
+}
+
+/// The names `font` gives its family besides `family`: the family names in every language, such
+/// as `微软雅黑` for `Microsoft YaHei`, and the face's PostScript name.
+#[cfg(any(not(target_vendor = "apple"), test))]
+fn aliases(font: &Font, family: &str) -> Vec<String> {
+    use super::font::names;
+
+    let family = normalize(family);
+    let mut aliases: Vec<String> = Vec::new();
+    let ids = [
+        NameId::TYPOGRAPHIC_FAMILY_NAME,
+        NameId::FAMILY_NAME,
+        NameId::POSTSCRIPT_NAME,
+    ];
+    for name in ids.into_iter().flat_map(|id| names(font, id)) {
+        let normalized = normalize(&name);
+        if normalized != family && !aliases.iter().any(|known| normalize(known) == normalized) {
+            aliases.push(name);
+        }
+    }
+    aliases
 }
 
 /// How far a face is from its family's regular face, the least first: (italic, style name,

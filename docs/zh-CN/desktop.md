@@ -35,8 +35,8 @@
 
 ```toml
 [dependencies]
-cpui = "0.3.0"
-cpui-desktop = "0.3.0"
+cpui = "0.4.3"
+cpui-desktop = "0.4.3"
 ```
 
 ## 2. 单实例
@@ -64,7 +64,7 @@ impl App for Notes {
         for activation in self.instance.activations() {
             let paths = activation.args().iter().map(|arg| arg.to_string_lossy());
             self.opened.extend(paths.map(String::from));
-            app.focus_window(Window::MAIN);
+            app.focus_window_with_token(Window::MAIN, activation.activation_token());
         }
     }
 }
@@ -106,13 +106,13 @@ fn restart(app: &mut AppControl<'_>, instance: &mut Option<SingleInstance>) -> s
 发现已有实例的那次启动，会把自己启动时的参数（不含程序自己的名字）和启动时所在的目录发给它。实例在 `App::update` 里读取，`update` 会在 `wake_with` 的唤醒器被唤醒时运行：
 
 - `instance.wake_with(app.waker())` 可以在每次运行 `update` 时调用：只保留第一个唤醒器。不调用它，启动到来时没有东西唤醒 `update`，只有别的原因运行它时才会读到。
-- `instance.activations()` 按先后返回上次调用以来的启动，每个是带 `args()` 和 `cwd()` 的 `Activation`。在第一次 `wake_with` 之前到达的也会返回。
+- `instance.activations()` 按先后返回上次调用以来的启动，每个是带 `args()`、`cwd()` 和 `activation_token()` 的 `Activation`。在第一次 `wake_with` 之前到达的也会返回。
 - 参数里的路径相对于 `cwd()`：打开前先拼接，如 `activation.cwd().join(arg)`，绝对路径会保持原样。
 - 参数按系统保存的样子原样传递，所以不是 UTF-8 的文件名也能完整到达。
 
 除了文件还接受选项的应用，可以只交出文件：用 `SingleInstance::acquire_with(name, files)` 代替 `acquire(name)`。
 
-让窗口回到前台由应用自己负责：像上面那样调用 `app.focus_window(Window::MAIN)`，它也会显示应用隐藏起来的窗口，比如收在托盘里的。在 Windows 上，这次启动会允许实例回到前台，否则系统会拒绝没有拿到用户最近一次输入的进程这么做。
+让窗口回到前台由应用自己负责：像上面那样调用 `app.focus_window_with_token(Window::MAIN, activation.activation_token())`，它也会显示应用隐藏起来的窗口，比如收在托盘里的。在 Windows 上，这次启动会允许实例回到前台，否则系统会拒绝没有拿到用户最近一次输入的进程这么做。在 Wayland 上，`activation_token()` 是桌面在 `XDG_ACTIVATION_TOKEN`（没有时用 `DESKTOP_STARTUP_ID`）里交给这次启动的令牌，代表用户自己的操作：有了它，合成器会把窗口抬到前面；没有它，比如从脚本里启动，窗口只会请求注意。
 
 ## 4. 无法判断实例时
 
@@ -268,6 +268,8 @@ fn main() -> Result<(), cpui::Error> {
 
 ### Windows
 
+同时交出的启动各有一个管道实例（最多几个），所以一起启动的几次不必互相等待。实例在几秒内没有回应的启动，比如实例卡住了，得到 `Error::Unreachable`；关闭实例也从不等待某次启动。
+
 管道的名字里包含用户名，并且拒绝其他机器。它使用系统的默认访问权限：其他用户可以读它，但不能写入；管理员和系统本身可以写入。
 
 提权运行的实例不接收未提权的启动，即使是同一个用户：这次启动得到 `Error::Unreachable`，需要用户关掉其中一个。反过来可以，提权的启动可以把参数交给普通实例。让普通进程向提权进程发送参数，等于越过提权本身要守住的边界。
@@ -282,7 +284,7 @@ fn main() -> Result<(), cpui::Error> {
 
 文件放在系统为每个用户创建的 `$XDG_RUNTIME_DIR` 里；没有它时，放在临时目录下的 `cpui-<用户 id>` 目录里，该目录只有用户本人可进入。不是本人的目录，或别人能进入的目录，都会被拒绝。进程结束后锁文件会留下，它是空的，下一次启动会继续使用。
 
-在 Wayland 上，窗口只能因为用户自己的操作而获得焦点，所以 `app.focus_window` 在那里只会请求注意（比如任务栏闪烁），不会把窗口带到前面。
+在 Wayland 上，窗口只能因为用户自己的操作而获得焦点，所以 `app.focus_window` 在那里只会请求注意（比如任务栏闪烁），不会把窗口带到前面。带上这次操作的令牌（用户发起的启动在 `Activation::activation_token` 里带着它），`app.focus_window_with_token` 会通过 `xdg_activation_v1` 把它交给合成器，合成器接受令牌就会抬起窗口。没有这个协议的合成器，以及过期或已用过的令牌，都让窗口保持请求注意。
 
 快捷键在 X11 上向 X 服务器抓取，因此只要桌面运行着它就能用；在 Wayland 上如上所述走 portal，只有桌面的 portal 支持全局快捷键才可用，wlroots 的 portal 不支持。抓取会忽略 Caps Lock、Num Lock 和 Scroll Lock，所以它们开着时快捷键照样有效。
 

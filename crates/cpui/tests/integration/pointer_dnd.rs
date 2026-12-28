@@ -5,6 +5,7 @@ use crate::common::{sized, window};
 use cpui::accesskit::Role;
 use cpui::{App, CursorIcon, DragEnd, DragOut, Key, Shortcut, Style, Ui};
 use cpui_test::Harness;
+use std::time::Duration;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct DragTab(usize);
@@ -157,15 +158,26 @@ fn releasing_outside_window_triggers_detach() {
     assert_eq!(harness.app.tabs, ["main.rs", "Cargo.toml"]);
 }
 
-#[derive(Default)]
 struct Rows {
+    height: f32,
+    count: usize,
     first: f32,
+}
+
+impl Default for Rows {
+    fn default() -> Self {
+        Self {
+            height: 100.0,
+            count: 20,
+            first: 0.0,
+        }
+    }
 }
 
 impl App for Rows {
     fn ui(&mut self, ui: &mut Ui<'_>) {
-        ui.scroll().h(100).w(200).children(|ui| {
-            for i in 0..20 {
+        ui.scroll().h(self.height).w(200).children(|ui| {
+            for i in 0..self.count {
                 let row = ui.key(i, |ui| {
                     ui.button(format_args!("Row {i}")).w_fill().response()
                 });
@@ -194,6 +206,42 @@ fn a_drag_near_the_edge_of_a_scroll_area_scrolls_it_to_the_end() {
     assert!(
         harness.app.first < top && last.y1 <= 100.5,
         "scrolled to the end"
+    );
+}
+
+#[test]
+fn a_drag_past_the_end_of_a_scroll_area_keeps_scrolling_it() {
+    let mut harness = window(Rows::default());
+    let row = harness.get(Role::Button, "Row 0").center();
+    harness.press_at(row);
+    let top = harness.app.first;
+    // Past the bottom of the area, where an item carried to the end takes the pointer.
+    harness.move_to((row.0, 140.0));
+    harness.settle();
+    let last = harness.get(Role::Button, "Row 19").node.bounds().unwrap();
+    assert!(
+        harness.app.first < top && last.y1 <= 100.5,
+        "the list the drag came from scrolls to the end"
+    );
+}
+
+#[test]
+fn a_tall_area_scrolls_from_further_off_than_a_short_one() {
+    let tall = Rows {
+        height: 600.0,
+        count: 40,
+        ..Rows::default()
+    };
+    let mut harness = sized(tall, 400.0, 700.0);
+    let row = harness.get(Role::Button, "Row 0").center();
+    harness.press_at(row);
+    let top = harness.app.first;
+    // 90 pixels from the bottom of a 600 pixel area: past the least reach, inside its band.
+    harness.move_to((row.0, 510.0));
+    harness.advance(Duration::from_millis(200));
+    assert!(
+        harness.app.first < top,
+        "a tall area scrolls from further off"
     );
 }
 
@@ -261,6 +309,38 @@ fn a_dragged_item_moves_past_the_middle_of_its_neighbors() {
     harness.frame();
     harness.release();
     assert_eq!(harness.app.tasks, ["B", "A", "D"]);
+}
+
+/// A drop moves the item by its key to the slot at the release point, even when the list or its
+/// order changed before the release.
+#[test]
+fn a_drop_follows_the_list_and_pointer_of_its_release_frame() {
+    let drop_at_end = |harness: &mut Harness<Tasks>| {
+        let a = task(harness, "A");
+        harness.press_at(a);
+        harness.move_to((a.0, 200.0));
+    };
+    let mut harness = tasks();
+    drop_at_end(&mut harness);
+    harness.app.tasks.truncate(2);
+    harness.release();
+    assert_eq!(harness.app.tasks, ["B", "A"]);
+
+    let mut harness = tasks();
+    drop_at_end(&mut harness);
+    harness.app.tasks.swap(0, 1);
+    harness.release();
+    assert_eq!(harness.app.tasks, ["B", "C", "D", "A"]);
+
+    let mut harness = tasks();
+    let a = task(&harness, "A");
+    harness.press_at(a);
+    harness.move_to((a.0, a.1 + 8.0));
+    harness.release_at((a.0, 200.0));
+    assert_eq!(
+        (harness.app.tasks.as_slice(), harness.app.moves.as_slice()),
+        (&["B", "C", "D", "A"][..], &[(0, 3)][..])
+    );
 }
 
 /// Each item takes focus, Alt with an arrow moves it, and screen readers know its place.

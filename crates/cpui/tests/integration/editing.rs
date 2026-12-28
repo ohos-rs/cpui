@@ -316,6 +316,75 @@ fn multiline_inputs_insert_newlines_and_move_between_lines() {
     assert_eq!(harness.app.value, "第一行！\n→第二行");
 }
 
+/// A monospace multiline input that reads its rectangle, caret and selection every frame.
+#[derive(Default)]
+struct Area {
+    text: String,
+    input: Rect,
+    selection: Option<TextSelection>,
+}
+
+impl App for Area {
+    fn ui(&mut self, ui: &mut Ui<'_>) {
+        let r = ui.textarea(&mut self.text).mono().w(160).multiline(6).autofocus().response();
+        self.input = r.rect();
+        self.selection = ui.text_selection(&r);
+    }
+}
+
+/// Up and Down keep the caret's column across short rows until another move or edit sets it aside.
+#[test]
+fn vertical_moves_keep_the_preferred_column() {
+    let mut harness = Harness::new(Area {
+        text: "12345678\nx\n12345678".into(),
+        ..Area::default()
+    });
+    harness.frame();
+    assert_eq!(harness.app.selection.unwrap().caret, 19);
+    harness.key(Key::Up);
+    assert_eq!(harness.app.selection.unwrap().caret, 10);
+    harness.key(Key::Up);
+    assert_eq!(harness.app.selection.unwrap().caret, 8);
+    harness.key(Key::Down);
+    assert_eq!(harness.app.selection.unwrap().caret, 10);
+    harness.key(Key::Down);
+    assert_eq!(harness.app.selection.unwrap().caret, 19);
+    // Shift extends the selection through the short row at the remembered column.
+    harness.key(Key::Up);
+    harness.hold_shift(true);
+    harness.key(Key::Up);
+    harness.hold_shift(false);
+    let selected = harness.app.selection.unwrap();
+    assert_eq!((selected.anchor, selected.caret), (10, 8));
+    // A horizontal move sets the column aside, so Up from the short row's end stays there.
+    harness.key(Key::Right);
+    harness.key(Key::Up);
+    assert_eq!(harness.app.selection.unwrap().caret, 1);
+
+    // An edit sets it aside too: the column is taken again from the caret it leaves.
+    let mut harness = Harness::new(Area {
+        text: "12345678\nx\n12345678".into(),
+        ..Area::default()
+    });
+    harness.frame();
+    harness.key(Key::Up);
+    harness.type_text("y");
+    harness.key(Key::Up);
+    assert_eq!(harness.app.selection.unwrap().caret, 2);
+
+    // So does a pointer press, which places the caret at the start of the first row.
+    let mut harness = Harness::new(Area {
+        text: "12345678\n12345678\n12345678".into(),
+        ..Area::default()
+    });
+    harness.frame();
+    harness.key(Key::Up);
+    let r = harness.app.input;
+    harness.click_at((r.x + 4.0, r.y + 12.0));
+    harness.key(Key::Down);
+    assert_eq!(harness.app.selection.unwrap().caret, 9);
+}
+
 /// Lines kept from the last frame follow an edit that rewraps the paragraph above.
 #[test]
 fn moving_between_lines_follows_edits_that_rewrap() {
@@ -696,6 +765,54 @@ fn input_methods_compose_after_trailing_spaces_in_multiline_inputs() {
         harness.type_text("你");
         assert_eq!(harness.app.value, composed);
     }
+}
+
+/// A key pressed while an input method composes leaves the committed caret where it was.
+#[test]
+fn an_input_method_composition_keeps_the_committed_caret() {
+    struct Editor(String);
+
+    impl App for Editor {
+        fn ui(&mut self, ui: &mut Ui<'_>) {
+            ui.textarea(&mut self.0).mono().w(160).multiline(6).autofocus();
+        }
+    }
+
+    let mut harness = Harness::new(Editor("abcd".into()));
+    harness.frame();
+    harness.compose("ni");
+    harness.key(Key::Left);
+    assert_eq!(harness.ctx.input.preedit, "ni");
+    harness.type_text("你");
+    assert_eq!(harness.app.0, "abcd你");
+}
+
+/// End and Home stay on the visual row of a soft wrap, and Up and Down follow the rows.
+#[test]
+fn end_and_home_stay_on_the_wrapped_row() {
+    let mut harness = Harness::new(Area {
+        text: "0123456789".repeat(5),
+        ..Area::default()
+    });
+    harness.frame();
+    for _ in 0..3 {
+        harness.key(Key::Up);
+    }
+    harness.key(Key::Home);
+    let start = harness.app.selection.unwrap();
+    assert_eq!(start.caret, 0);
+    harness.key(Key::End);
+    let end = harness.app.selection.unwrap();
+    harness.key(Key::Home);
+    let home = harness.app.selection.unwrap();
+    assert!(end.caret > 0 && end.caret < harness.app.text.len());
+    assert_eq!(
+        (end.caret_rect.y, home.caret, home.caret_rect.y),
+        (start.caret_rect.y, 0, start.caret_rect.y)
+    );
+    harness.key(Key::Down);
+    let down = harness.app.selection.unwrap();
+    assert!(down.caret_rect.y > start.caret_rect.y);
 }
 
 #[test]
@@ -1120,4 +1237,37 @@ fn text_dropped_from_another_program_goes_in_where_it_is_dropped_as_one_undo_ste
     harness.ctx.input.dropped_text = Some("z".into());
     harness.frame();
     assert_eq!(harness.app.value, "ab");
+}
+
+struct Rtl {
+    text: String,
+}
+
+impl App for Rtl {
+    fn ui(&mut self, ui: &mut Ui<'_>) {
+        ui.text_input(&mut self.text).w_fill();
+    }
+}
+
+#[test]
+fn a_right_to_left_line_sits_at_the_right_of_its_input() {
+    let harness = sized(
+        Rtl {
+            text: "مرحبا".to_owned(),
+        },
+        200.0,
+        40.0,
+    );
+    let image = harness.snapshot();
+    let (w, h) = (image.width as usize, image.height as usize);
+    let bg = image.pixels[0];
+    let left = (h / 3..2 * h / 3)
+        .flat_map(|y| (4..w - 4).map(move |x| y * w + x))
+        .filter(|&i| image.pixels[i] != bg)
+        .map(|i| i % w)
+        .min();
+    assert!(
+        left.is_some_and(|x| x > w / 2),
+        "an RTL line sits at the right of the input, not at {left:?}"
+    );
 }

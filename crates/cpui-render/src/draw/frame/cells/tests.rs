@@ -3,7 +3,7 @@
 use std::sync::OnceLock;
 
 use crate::text::test_font::font_with_glyphs;
-use crate::{Color, Font, FontSet, FontSpec, Renderer, Snapshot};
+use crate::{CellSpan, Color, Font, FontSet, FontSpec, Rect, Renderer, Snapshot};
 
 /// Returns the rendered snapshot after `paint` on a 120 × 40 black canvas at `scale`.
 fn render(scale: f32, mono: &[FontSpec], paint: impl FnMut(&mut crate::Frame<'_>)) -> Snapshot {
@@ -73,6 +73,10 @@ fn wide_mono_font() -> FontSpec {
                 ('━', 1000, [0, 300, 1000, 400]),
                 ('█', 1000, [0, 0, 1000, 700]),
                 ('\u{e0b0}', 1000, [0, 0, 1000, 700]),
+                // Wide symbol with negative left bearing (ink width 800 <= 2 cells, spills left).
+                ('◆', 800, [-100, 0, 700, 700]),
+                // Overwide symbol exceeding two cells (1400 > 1000).
+                ('❖', 1400, [0, 0, 1400, 700]),
             ],
         )
     });
@@ -387,4 +391,81 @@ fn joins_neighbors_covers_exact_ranges() {
     ] {
         assert!(!super::joins_neighbors(c), "{c:?}");
     }
+}
+
+#[test]
+fn ascii_runs_draw_the_same_pixels_as_cell_char() {
+    let font_spec = [wide_mono_font()];
+    let white = Color::hex(0xffffff);
+    let run = "z0a [W]中m";
+    let cases = [(None, 1.0), (Some(Rect::new(15.0, 8.0, 55.0, 24.0)), 0.5)];
+    for scale in [1.0, 1.5, 2.0] {
+        for font in [
+            Font::mono(20.0),
+            Font::mono(20.0).italic(),
+            Font::mono(20.0).bold(),
+        ] {
+            for x in [10.0, 10.25] {
+                for (clip, opacity) in cases {
+                    let paint = |run_fast: bool, frame: &mut crate::Frame<'_>| {
+                        let clip = clip.unwrap_or_else(|| frame.bounds());
+                        let cell = frame.metrics(font).cell;
+                        frame.with_opacity(opacity, |frame| {
+                            if run_fast {
+                                frame.cell_ascii_run(font, (x, 30.0), cell, run, white, clip);
+                            } else {
+                                for (column, c) in run.chars().enumerate() {
+                                    let at = (x + column as f32 * cell, 30.0);
+                                    frame.cell_char(font, at, cell, 1, c, white, clip);
+                                }
+                            }
+                        });
+                    };
+                    let from_run = render(scale, &font_spec, |frame| paint(true, frame));
+                    let from_chars = render(scale, &font_spec, |frame| paint(false, frame));
+                    assert_eq!(
+                        from_run.pixels, from_chars.pixels,
+                        "scale={scale} x={x} {font:?} {clip:?} opacity={opacity}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn spare_cells_expand_wide_glyphs_without_shifting_narrow_ones() {
+    let font = Font::mono(20.0);
+    let draw = |span: CellSpan, c: char| {
+        render(1.0, &[wide_mono_font()], |frame| {
+            let all = frame.bounds();
+            let cell = frame.metrics(font).cell;
+            frame.cell_char_in(font, (10.0, 30.0), cell, span, c, Color::hex(0xffffff), all);
+        })
+    };
+    let one = CellSpan::new(1);
+    let borrow = CellSpan::new(1).with_spare(1);
+
+    // 1. Narrow glyphs ignore spare cells completely (zero horizontal shift).
+    assert_eq!(draw(borrow, 'a').pixels, draw(one, 'a').pixels);
+
+    // 2. Wide glyphs fitting in cells + spare stay full size and anchored to the first cell.
+    let star_one = columns_of(&draw(one, '★'));
+    let star_borrow = columns_of(&draw(borrow, '★'));
+    assert!(star_borrow.len() > star_one.len());
+    assert!(*star_borrow.first().unwrap() >= 10 && *star_borrow.last().unwrap() < 30);
+
+    // A 1.2-cell glyph stays near the first cell rather than centering across two cells.
+    let circle_borrow = columns_of(&draw(borrow, '①'));
+    assert!(*circle_borrow.first().unwrap() <= 12 && *circle_borrow.last().unwrap() < 24);
+
+    // Negative left bearing clamps to cell 0's left edge without centering across two cells.
+    let diamond = columns_of(&draw(borrow, '◆'));
+    assert_eq!(*diamond.first().unwrap(), 10);
+    assert!(*diamond.last().unwrap() < 30);
+
+    // 3. Overwide glyphs (> cells + spare) still scale down inside cells + spare without leaking.
+    let overwide = columns_of(&draw(borrow, '❖'));
+    assert!(*overwide.first().unwrap() >= 10 && *overwide.last().unwrap() < 30);
+    assert!(overwide.len() > columns_of(&draw(one, '❖')).len());
 }

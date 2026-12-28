@@ -1,5 +1,6 @@
 //! Linear and radial gradients.
 
+use crate::color::{linear_to_srgb, srgb_to_linear};
 use crate::{Color, Rect};
 
 /// How the colors of a gradient are laid out over its box.
@@ -63,8 +64,18 @@ pub(crate) type Fine = [u16; 4];
 
 /// Fills `ramp` with the colors of `stops` at evenly spaced positions from 0 to 1, each passed
 /// through `ink` (the frame's opacity). Without stops, the gradient is transparent.
+///
+/// Colors are interpolated in premultiplied linear sRGB so complementary hues stay luminous
+/// instead of dipping through dark gray, and transparent stops fade without darkening edges.
 pub(crate) fn ramp(stops: &[ColorStop], ink: impl Fn(Color) -> Color, ramp: &mut Vec<Fine>) {
-    let premultiplied = |c: Color| [c.r * c.a, c.g * c.a, c.b * c.a, c.a];
+    let premultiplied = |c: Color| {
+        [
+            srgb_to_linear(c.r) * c.a,
+            srgb_to_linear(c.g) * c.a,
+            srgb_to_linear(c.b) * c.a,
+            c.a,
+        ]
+    };
     let fine = |c: Color| {
         let c = ink(c);
         [c.a, c.r, c.g, c.b].map(|v| (v.clamp(0.0, 1.0) * 255.0 * 256.0) as u16)
@@ -91,9 +102,9 @@ pub(crate) fn ramp(stops: &[ColorStop], ink: impl Fn(Color) -> Color, ramp: &mut
                     a.alpha(0.0)
                 } else {
                     Color {
-                        r: r / alpha,
-                        g: g / alpha,
-                        b: b / alpha,
+                        r: linear_to_srgb(r / alpha),
+                        g: linear_to_srgb(g / alpha),
+                        b: linear_to_srgb(b / alpha),
                         a: alpha,
                     }
                 }
@@ -178,4 +189,25 @@ pub(crate) fn dither(color: Fine, x: i32, y: i32) -> u32 {
     let level = |v: u16| u32::from(v.saturating_add(d) >> 8);
     let [a, r, g, b] = color.map(level);
     a << 24 | r << 16 | g << 8 | b
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ramp_interpolates_in_linear_srgb_space() {
+        let stops = [
+            ColorStop::new(Color::hex(0xff0000), 0.0),
+            ColorStop::new(Color::hex(0x00ff00), 1.0),
+        ];
+        let mut table = Vec::new();
+        ramp(&stops, |c| c, &mut table);
+        // Midpoint between pure red and pure green in linear light is ~188 (not 128 in sRGB).
+        let mid = table[RAMP / 2];
+        let (r, g, b) = (mid[1] >> 8, mid[2] >> 8, mid[3] >> 8);
+        assert!((185..=191).contains(&r), "expected r ~188, got {r}");
+        assert!((185..=191).contains(&g), "expected g ~188, got {g}");
+        assert_eq!(b, 0);
+    }
 }

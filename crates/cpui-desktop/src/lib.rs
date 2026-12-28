@@ -36,7 +36,7 @@
 //!         for activation in self.instance.activations() {
 //!             let paths = activation.args().iter().map(|arg| arg.to_string_lossy());
 //!             self.opened.extend(paths.map(String::from));
-//!             app.focus_window(Window::MAIN);
+//!             app.focus_window_with_token(Window::MAIN, activation.activation_token());
 //!         }
 //!     }
 //! }

@@ -25,6 +25,7 @@ use crate::{Color, FillRule, Font, FontKind, Path, Rect, StrokeStyle, TextAntial
 mod cells;
 mod effects;
 
+pub use cells::CellSpan;
 pub use effects::Capture;
 
 /// Pending glyphs are blended on reaching this count.
@@ -38,6 +39,18 @@ pub(crate) struct GlyphOp {
     /// `0xAARRGGBB`, or opacity (0–255) for color glyphs.
     color: u32,
     format: GlyphFormat,
+}
+
+/// Values shared by the glyphs of one run of cells, computed once for the run.
+struct GlyphRun {
+    color: Color,
+    clip: IRect,
+    scale: f32,
+    baseline_px: i32,
+    size: f32,
+    size_px: f32,
+    /// Physical pixel font size in quarter pixels.
+    size_quarters: u32,
 }
 
 /// Glyphs queued for parallel blending; blend them before drawing anything that overlaps.
@@ -70,9 +83,8 @@ pub struct Frame<'a> {
     pub(crate) glyphs: &'a mut GlyphCache,
     pub(crate) strokes: &'a mut StrokeCache,
     pub(crate) scratch: &'a mut Scratch,
-    pub(crate) gamma: &'a [u8; 256],
-    /// Whether `gamma` is the dark table; part of the glyph key.
-    pub(crate) dark: bool,
+    /// Coverage tables: `[0]` for dark ink (light surfaces), `[1]` for light ink (dark surfaces).
+    pub(crate) gamma: &'a [[u8; 256]; 2],
     pub(crate) antialias: TextAntialias,
     /// Whether the canvas is opaque, as subpixel text needs.
     pub(crate) opaque: bool,
@@ -167,6 +179,15 @@ impl Frame<'_> {
         clip.to_pixels_outer(self.scale).translate(self.shift).intersect(self.limit)
     }
 
+    /// Whether drawing `rect` could reach any pixel being redrawn: a partial redraw draws each
+    /// changed part in turn, and what cannot reach it is skipped rather than drawn and clipped.
+    /// Logical pixels, where they are drawn. For `cpui`.
+    #[doc(hidden)]
+    pub fn damaged(&self, rect: Rect) -> bool {
+        let area = rect.to_pixels_outer(self.scale).translate(self.shift);
+        !area.intersect(self.canvas.region).intersect(self.limit).is_empty()
+    }
+
     /// [`Self::limit`] in logical pixels, where it is before the shift.
     pub(crate) fn limit_rect(&self) -> Rect {
         let (s, l) = (
@@ -233,6 +254,32 @@ impl Frame<'_> {
         self.shift = (outer.1.0 + shift.0, outer.1.1 + shift.1);
         let result = paint(self);
         (self.limit, self.shift) = outer;
+        result
+    }
+
+    /// Runs `paint` at `scale` physical pixels per local logical pixel, moved by `shift` whole
+    /// physical pixels and limited to `clip`, physical pixels `(x0, y0, x1, y1)` of the frame,
+    /// and returns its result. For transformed subtrees of `cpui`.
+    #[doc(hidden)]
+    pub fn transformed<R>(
+        &mut self,
+        scale: f32,
+        shift: (i32, i32),
+        (x0, y0, x1, y1): (i32, i32, i32, i32),
+        paint: impl FnOnce(&mut Self) -> R,
+    ) -> R {
+        let outer = (self.scale, self.bounds, self.limit, self.shift);
+        self.limit = self.limit.intersect(IRect { x0, y0, x1, y1 });
+        self.scale = scale;
+        self.shift = (outer.3.0 + shift.0, outer.3.1 + shift.1);
+        self.bounds = Rect::new(
+            -self.shift.0 as f32 / scale,
+            -self.shift.1 as f32 / scale,
+            self.canvas.width as f32 / scale,
+            self.canvas.height as f32 / scale,
+        );
+        let result = paint(self);
+        (self.scale, self.bounds, self.limit, self.shift) = outer;
         result
     }
 
@@ -1141,6 +1188,17 @@ impl Frame<'_> {
         let face @ (_, style, size) = font.parts();
         let (start, end) = (range.start, range.end);
         let slice = &text[range.clone()];
+        // A line above or below what draws goes unshaped; glyphs can reach past the metrics by
+        // about their size at worst.
+        let metrics = self.metrics(font);
+        let rows = self.limit_rect().intersect(clip);
+        if rows.w <= 0.0
+            || rows.h <= 0.0
+            || baseline + metrics.descent + size < rows.y
+            || baseline - metrics.ascent - size > rows.bottom()
+        {
+            return x;
+        }
         let mut context = PunctuationContext::new(text);
         match self.glyphs.range_line(face, text, range.clone()) {
             Some(RangeLine::Cut(line)) => {
@@ -1198,7 +1256,8 @@ impl Frame<'_> {
 
     /// Draws one line of a paragraph with direction `dir` and returns the x of its right end.
     ///
-    /// Complex scripts are shaped and reordered. `at` is the left end on the baseline.
+    /// Complex scripts are shaped and reordered. `at` is the left end on the baseline. To draw
+    /// part of a line, as styled runs of one line do, use [`Self::text_line_in`].
     ///
     /// # Examples
     ///
@@ -1228,6 +1287,165 @@ impl Frame<'_> {
             self.draw_line(style, size, at, &line, color, clip)
         } else {
             self.text(font, at, text, color, clip)
+        }
+    }
+
+    /// Draws `range`, a part of the line `text`, in direction `dir` and returns the x coordinate
+    /// of its right end.
+    ///
+    /// All of `text` is shaped as one line, so kerning, joined letters and bidirectional order
+    /// stay as in it: parts drawn one after another meet exactly where the whole places them, and
+    /// a stretch drawn on its own is not reordered. A cluster, such as a ligature, belongs to the
+    /// range holding its first character. To draw a row of a wrapped paragraph, whose order the
+    /// rest of the paragraph gives it, use [`Self::text_row`].
+    ///
+    /// # Panics
+    ///
+    /// Panics if the range is out of bounds, reversed, or splits a character.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # use cpui_render::{Color, Direction, Font};
+    /// # cpui_render::doctest::frame(|frame| {
+    /// let text = "مرحبا world";
+    /// let dir = Direction::of(text);
+    /// let face = Font::ui(14.0);
+    /// let ink = Color::hex(0x18181b);
+    /// let clip = frame.bounds();
+    /// let part = (text, 0.."مرحبا".len());
+    /// let end = frame.text_line_in(face, (10.0, 30.0), part, dir, ink, clip);
+    /// assert!(end > 10.0 && end < 10.0 + frame.measure_line(face, text, dir));
+    /// # });
+    /// ```
+    pub fn text_line_in(
+        &mut self,
+        font: Font,
+        (x, baseline): (f32, f32),
+        (text, range): (&str, Range<usize>),
+        dir: Direction,
+        color: Color,
+        clip: Rect,
+    ) -> f32 {
+        let (kind, style, size) = font.parts();
+        if !needs_line(text, style, dir) {
+            // Laid out per character, a part sits where the whole puts it.
+            return self.text_in(font, (x, baseline), text, range, color, clip);
+        }
+        let line = self.glyphs.line(kind, style, size, text, Some(dir));
+        let cut = line.cut(range);
+        let at = (x - cut.start, baseline);
+        self.draw_glyphs(style, size, at, &line.glyphs[cut.glyphs], color, clip);
+        x + cut.end - cut.start
+    }
+
+    /// Draws the row `range` of the paragraph `text` and returns the x of its right end.
+    ///
+    /// The row is shaped in direction `dir` with the directions the rest of the paragraph gives
+    /// its letters, as a row of a wrapped paragraph keeps them: a row of an Arabic paragraph
+    /// starting with a Latin word still runs right to left, and a bracket among the Latin words
+    /// of a row stays with them even when the words around it lie on other rows. Unlike
+    /// [`Self::text_line_in`], rows drawn one after another are lines of their own.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the range is out of bounds, reversed, or splits a character.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # use cpui_render::{Color, Direction, Font};
+    /// # cpui_render::doctest::frame(|frame| {
+    /// let text = "abc (def) שלום";
+    /// let face = Font::ui(14.0);
+    /// let ink = Color::hex(0x18181b);
+    /// let clip = frame.bounds();
+    /// let row = 0.."(def)".len() + 4;
+    /// let end = frame.text_row(face, (10.0, 30.0), (text, row), Direction::Rtl, ink, clip);
+    /// assert!(end > 10.0);
+    /// # });
+    /// ```
+    pub fn text_row(
+        &mut self,
+        font: Font,
+        at: (f32, f32),
+        (text, range): (&str, Range<usize>),
+        dir: Direction,
+        color: Color,
+        clip: Rect,
+    ) -> f32 {
+        let (kind, style, size) = font.parts();
+        match self.glyphs.line_row((kind, style, size), text, range.clone(), dir) {
+            Some(line) => self.draw_line(style, size, at, &line, color, clip),
+            None => self.text_line(font, at, &text[range], dir, color, clip),
+        }
+    }
+
+    /// Measures the row `range` of the paragraph `text` in direction `dir`, as [`Self::text_row`]
+    /// draws it.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the range is out of bounds, reversed, or splits a character.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # use cpui_render::{Direction, Font};
+    /// # cpui_render::doctest::frame(|frame| {
+    /// let text = "abc (def) שלום";
+    /// let face = Font::ui(14.0);
+    /// let row = frame.measure_row(face, (text, 4..9), Direction::Rtl);
+    /// let all = frame.measure_line(face, text, Direction::Rtl);
+    /// assert!(row > 0.0 && row < all);
+    /// # });
+    /// ```
+    pub fn measure_row(
+        &mut self,
+        font: Font,
+        (text, range): (&str, Range<usize>),
+        dir: Direction,
+    ) -> f32 {
+        let (kind, style, size) = font.parts();
+        match self.glyphs.line_row((kind, style, size), text, range.clone(), dir) {
+            Some(line) => line.width,
+            None => self.measure_line(font, &text[range], dir),
+        }
+    }
+
+    /// Calls `span` with the horizontal extent of each visual piece of the selected bytes `range`
+    /// of the paragraph `text`, left to right, from the left edge of its row `row`.
+    ///
+    /// The row keeps the order the rest of the paragraph gives it, as [`Self::text_row`] draws it.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # use cpui_render::{Direction, Font};
+    /// # cpui_render::doctest::frame(|frame| {
+    /// let face = Font::ui(14.0);
+    /// let text = "abc (def) שלום";
+    /// let mut width = 0.0;
+    /// frame.selection_spans_row(face, (text, 4..9), Direction::Rtl, 4..9, |left, right| {
+    ///     width += right - left;
+    /// });
+    /// assert!(width > 0.0);
+    /// # });
+    /// ```
+    pub fn selection_spans_row(
+        &mut self,
+        font: Font,
+        (text, row): (&str, Range<usize>),
+        dir: Direction,
+        range: Range<usize>,
+        span: impl FnMut(f32, f32),
+    ) {
+        let (kind, style, size) = font.parts();
+        let start = row.start;
+        let selected = range.start.saturating_sub(start)..range.end.saturating_sub(start);
+        match self.glyphs.line_row((kind, style, size), text, row.clone(), dir) {
+            Some(line) => line.spans(&text[row], selected, span),
+            None => self.selection_spans(font, &text[row], dir, selected, span),
         }
     }
 
@@ -1520,7 +1738,7 @@ impl Frame<'_> {
     /// Whether glyphs of `slot` at `quarters` (physical pixels × 4) are drawn hinted, for measuring
     /// them as they are drawn.
     fn hinted(&mut self, slot: u8, quarters: u32) -> bool {
-        (self.glyphs).raster(slot, quarters, self.antialias, self.opaque).1
+        self.glyphs.raster(slot, quarters, self.antialias, self.opaque).1
     }
 
     /// Returns how far the ink of `c` drawn with `style` reaches above and below the baseline, in
@@ -1555,11 +1773,11 @@ impl Frame<'_> {
             widen: resolved.widen,
             squeeze: 0,
             fit: 0,
-            dark: self.dark,
+            dark: false,
             raster: Raster::Grayscale,
             hinted: self.hinted(resolved.slot, quarters),
         };
-        let glyph = self.glyphs.get(key, size_px, size, self.gamma)?;
+        let glyph = self.glyphs.get(key, size_px, size, &self.gamma[0])?;
         (glyph.height > 0).then(|| {
             let top = f32::from(glyph.top) / s;
             (top, f32::from(glyph.height) / s - top)
@@ -1587,6 +1805,64 @@ impl Frame<'_> {
     /// so that fallback fonts lean with the rest of the line.
     pub(crate) fn slanted(&self, style: FontStyle, slot: u8) -> bool {
         style.italic && !self.glyphs.fonts.is_italic_slot(slot)
+    }
+
+    /// Returns the color, clip, size and baseline shared by glyphs of a run, with `color`
+    /// already faded.
+    fn glyph_run(&self, size: f32, baseline: f32, color: Color, clip: Rect) -> GlyphRun {
+        let scale = self.scale;
+        let (_, logical) = crate::text::quantize(size);
+        let (size_quarters, size_px) = crate::text::quantize(logical * scale);
+        GlyphRun {
+            color,
+            clip: self.clip(clip),
+            scale,
+            baseline_px: pixel_round(baseline * scale),
+            size,
+            size_px,
+            size_quarters,
+        }
+    }
+
+    /// Draws a glyph of a run whose shared values are already in `run`; `whole` snaps it to
+    /// whole pixels, as wide and emoji glyphs do.
+    fn draw_run_glyph(
+        &mut self,
+        run: &GlyphRun,
+        (oblique, widen): (bool, u8),
+        (x, whole): (f32, bool),
+        (slot, glyph): (u8, u16),
+        (raster, hinted): (Raster, bool),
+    ) {
+        let x_quarters = if whole {
+            round_half_up(x * run.scale) * 4.0
+        } else {
+            round_half_up(x * run.scale * 4.0)
+        };
+        let snapped = (x_quarters / 4.0).floor();
+        let subpixel = (x_quarters - snapped * 4.0) as u8;
+        let key = GlyphKey {
+            slot,
+            glyph,
+            size: run.size_quarters,
+            subpixel,
+            oblique,
+            widen,
+            squeeze: 0,
+            fit: 0,
+            dark: is_light_ink(run.color),
+            raster,
+            hinted,
+        };
+        self.paint_glyph(
+            key,
+            run.size_px,
+            run.size,
+            snapped,
+            run.baseline_px,
+            run.color,
+            run.clip,
+        );
     }
 
     /// Draws `c`, resolved to `slot` and `glyph`, slanted and widened as `oblique` and `widen`
@@ -1632,37 +1908,57 @@ impl Frame<'_> {
         if color.a <= 0.0 || c.is_whitespace() || c.is_control() {
             return;
         }
+        let run = self.glyph_run(size, baseline, color, clip);
 
-        let s = self.scale;
         // Quarter-pixel positions; full-width characters and emoji snap to whole pixels.
-        let quarters = if fit > 0 || full_width(c) || self.glyphs.fonts.is_emoji_slot(slot) {
-            round_half_up(x * s) * 4.0
+        let x_quarters = if fit > 0 || full_width(c) || self.glyphs.fonts.is_emoji_slot(slot) {
+            round_half_up(x * run.scale) * 4.0
         } else {
-            round_half_up(x * s * 4.0)
+            round_half_up(x * run.scale * 4.0)
         };
-        let snapped = (quarters / 4.0).floor();
-        let subpixel = (quarters - snapped * 4.0) as u8;
-        let baseline_px = pixel_round(baseline * s);
-        let clip = self.clip(clip);
-
-        // Quantize the size as measuring does, so glyphs match their advances.
-        let (_, logical) = crate::text::quantize(size);
-        let (quarters, size_px) = crate::text::quantize(logical * s);
-        let (raster, hinted) = (self.glyphs).raster(slot, quarters, self.antialias, self.opaque);
+        let snapped = (x_quarters / 4.0).floor();
+        let subpixel = (x_quarters - snapped * 4.0) as u8;
+        let (raster, hinted) =
+            self.glyphs.raster(slot, run.size_quarters, self.antialias, self.opaque);
         let key = GlyphKey {
             slot,
             glyph,
-            size: quarters,
+            size: run.size_quarters,
             subpixel,
             oblique,
             widen,
             squeeze,
             fit,
-            dark: self.dark,
+            dark: is_light_ink(run.color),
             raster,
             hinted,
         };
-        let Some(glyph) = self.glyphs.get(key, size_px, optical_size, self.gamma) else {
+        self.paint_glyph(
+            key,
+            run.size_px,
+            optical_size,
+            snapped,
+            run.baseline_px,
+            run.color,
+            run.clip,
+        );
+    }
+
+    /// Rasterizes and blends the glyph `key` at the already snapped pixel `snapped` and
+    /// `baseline_px`, with `color` faded and `clip` in physical pixels.
+    #[allow(clippy::too_many_arguments)]
+    fn paint_glyph(
+        &mut self,
+        key: GlyphKey,
+        size_px: f32,
+        optical_size: f32,
+        snapped: f32,
+        baseline_px: i32,
+        color: Color,
+        clip: IRect,
+    ) {
+        let gamma = &self.gamma[usize::from(key.dark)];
+        let Some(glyph) = self.glyphs.get(key, size_px, optical_size, gamma) else {
             return;
         };
 
@@ -1708,6 +2004,11 @@ fn full_width(c: char) -> bool {
         0x1100..=0x115F | 0x2E80..=0x303E | 0x3041..=0x33FF | 0x3400..=0x4DBF
         | 0x4E00..=0x9FFF | 0xA000..=0xA4CF | 0xAC00..=0xD7A3 | 0xF900..=0xFAFF
         | 0xFE30..=0xFE4F | 0xFF00..=0xFF60 | 0xFFE0..=0xFFE6 | 0x20000..=0x3FFFD)
+}
+
+/// Whether `color` has light Rec. 709 luminance (typically drawn on a dark surface).
+pub(super) fn is_light_ink(color: Color) -> bool {
+    0.2126 * color.r + 0.7152 * color.g + 0.0722 * color.b >= 0.5
 }
 
 /// Whether every color of a gradient's table is transparent, so that it draws nothing.

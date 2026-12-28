@@ -199,7 +199,8 @@ impl<V: PartialEq + Clone, T: Display> Widget for Tabs<'_, V, T> {
             ..view.rounded(if line { t.radius_sm } else { t.radius })
         };
         let view = ui.open(view, Content::Box);
-        ui.ctx.tree.nodes[view as usize].scroll = (scroll_px(state.offset, ui.ctx.scale), 0);
+        let scale = ui.effective_scale();
+        ui.ctx.tree.nodes[view as usize].scroll = (scroll_px(state.offset, scale), 0);
         ui.ctx.scrollers.push((strip, view, true));
         ui.pan(view);
         let mut chosen = None;
@@ -280,20 +281,37 @@ const CLOSE_KEYS: &[Key] = if cfg!(any(target_os = "macos", target_os = "ios")) 
 };
 
 impl Ui<'_> {
-    /// Scrolls the tab bar `list` to show the tab `selected` once the selection moves or the
-    /// bar's width does. Scrolled elsewhere by the user since, it stays.
+    /// Scrolls the tab bar `list` to show the tab `selected` once the selection moves, or the
+    /// tab's place or width or the bar's width change. Scrolled elsewhere by the user since, it
+    /// stays.
     fn show_tab(&mut self, strip: Id, list: Id, selected: Option<Id>, pad: f32) {
         let Some(tab) = selected else {
             return;
         };
-        let (Some(bar), Some(rect)) = (self.ctx.full_rect_of(list), self.ctx.full_rect_of(tab))
-        else {
+        let (Some(bar), Some(rect), Some(row)) = (
+            self.ctx.local_rect_of(list),
+            self.ctx.local_rect_of(tab),
+            self.ctx.local_rect_of(strip),
+        ) else {
             // Not laid out yet: the next pass shows it.
             self.ctx.relayout = true;
             return;
         };
-        let seen = Some((tab, bar.w.to_bits()));
-        if self.local((list, "shown"), || None::<(Id, u32)>) == seen {
+        // The tab's place within the scrolled row, which scrolling does not change.
+        let seen = (tab, [rect.x - row.x, rect.w, bar.w]);
+        let same = |a: &[f32; 3], b: &[f32; 3]| a.iter().zip(b).all(|(a, b)| (a - b).abs() < 0.01);
+        let shown = self.local_mut(
+            (list, "shown"),
+            || None,
+            |shown: &mut Option<(Id, [f32; 3])>| {
+                let known = shown.is_some_and(|(id, at)| id == seen.0 && same(&at, &seen.1));
+                if !known {
+                    *shown = Some(seen);
+                }
+                known
+            },
+        );
+        if shown {
             return;
         }
         let (left, right) = (bar.x + pad, bar.right() - pad);
@@ -301,7 +319,6 @@ impl Ui<'_> {
         if let Some(state) = self.ctx.scroll.get_mut(&strip) {
             state.offset = (state.offset + by).max(0.0);
         }
-        self.local_mut((list, "shown"), || None, |shown| *shown = seen);
     }
 }
 
@@ -315,7 +332,7 @@ pub(super) fn slide(
     pad: f32,
     inset: f32,
 ) -> Option<(f32, f32, f32)> {
-    let (outer, rect) = (ui.ctx.full_rect_of(list)?, ui.ctx.full_rect_of(item)?);
+    let (outer, rect) = (ui.ctx.local_rect_of(list)?, ui.ctx.local_rect_of(item)?);
     if rect.w <= 0.0 {
         return None;
     }

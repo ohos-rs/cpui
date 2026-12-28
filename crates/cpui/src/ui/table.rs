@@ -14,7 +14,6 @@ use crate::context::{across, scroll_px};
 use crate::element::Content;
 use crate::id::Id;
 use crate::input::{CursorIcon, Key, KeySet};
-use crate::layout::Side;
 use crate::style::{Align, Length, Sizing, Style};
 
 /// A table column's sort direction.
@@ -933,7 +932,8 @@ impl<'u, 'a> Table<'u, 'a> {
                 ..setup.make_room(Style::column().w_fill().h(row_height), true, false)
             };
             let band = ui.open(band, Content::Box);
-            ui.ctx.tree.nodes[band as usize].scroll = (scroll_px(offset, ui.ctx.scale), 0);
+            let scale = ui.effective_scale();
+            ui.ctx.tree.nodes[band as usize].scroll = (scroll_px(offset, scale), 0);
             ui.pan(band);
             ui.ctx.followers.push((table, band));
             let header = row_style.h(row_height).min_w(content);
@@ -1153,7 +1153,7 @@ impl Ui<'_> {
     ) -> Option<usize> {
         let muted = self.ctx.theme.muted_foreground;
         let mut sorted = None;
-        let room = self.ctx.full_rect_of(table).map(|r| r.w);
+        let room = self.ctx.local_rect_of(table).map(|r| r.w);
         self.open(style, Content::Box);
         for (i, column) in columns.iter().enumerate() {
             let cell = column.cell(widths.get(i).copied().unwrap_or(-1.0));
@@ -1178,7 +1178,7 @@ impl Ui<'_> {
                 });
             }
             if column.resizable {
-                let edge = self.ctx.full_rect_of(outer);
+                let edge = self.ctx.local_rect_of(outer);
                 let handle = table.with(("resize", i));
                 if let Some(width) = self.resize_handle(handle, column.title, edge, room) {
                     widths[i] = width;
@@ -1260,7 +1260,7 @@ impl Ui<'_> {
             self.local_mut((id, "stepped"), || false, |kept| *kept = true);
             return stepped;
         }
-        let ((x, _), shown) = (self.ctx.input.pointer?, edge?.w);
+        let ((x, _), shown) = (self.ctx.local_pointer_for(id)?, edge?.w);
         // The column widens by as far as the pointer moves from where it grabbed, wherever the
         // column's left edge goes meanwhile.
         if self.ctx.input.pressed && self.ctx.hot == Some(id) {
@@ -1397,6 +1397,30 @@ impl<'a> TableRow<'_, 'a> {
         result
     }
 
+    /// The row's response, for what is built on a whole row, such as [`Ui::drag_out`]: its clicks,
+    /// hover and presses go to the table as they do without asking for it, and the table keeps
+    /// its selection and keys.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # use cpui::{DragOut, TableColumn};
+    /// # let paths = ["/tmp/a.txt", "/tmp/b.txt"];
+    /// # cpui::doctest::show(move |ui| {
+    /// let columns = [TableColumn::new("Name")];
+    /// ui.table(&columns, paths.len()).show(|row, i| {
+    ///     let response = row.response();
+    ///     row.cell(|ui| {
+    ///         ui.text(paths[i]).truncate();
+    ///         ui.drag_out(&response, || DragOut::files([paths[i]]));
+    ///     });
+    /// });
+    /// # });
+    /// ```
+    pub fn response(&self) -> Response {
+        self.hit
+    }
+
     /// Shows `text`, formatted only on hover, in a tooltip over this row.
     ///
     /// # Examples
@@ -1414,9 +1438,7 @@ impl<'a> TableRow<'_, 'a> {
     /// ```
     pub fn tooltip(&mut self, text: impl Display) {
         if self.hit.hovered {
-            let range = self.ui.push_text(text);
-            let hit = self.hit;
-            self.ui.tooltip_range(&hit, range, None, Side::Bottom, Align::Start, None);
+            self.ui.tooltip(&self.hit, text);
         }
     }
 

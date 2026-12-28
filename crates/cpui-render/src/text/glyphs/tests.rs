@@ -14,7 +14,7 @@ fn emoji_sequences_are_composed_by_the_emoji_font() {
     let fonts = Fonts::load(&FontSet::default()).expect("the system has a monospace font");
     let mut cache = GlyphCache::new(fonts);
     // Nothing to compare without a color emoji font.
-    if cache.fonts.emoji_face().is_none() || cache.shaped(14.0, "😀\u{fe0f}").is_none() {
+    if cache.fonts.emoji_face("😀").is_none() || cache.shaped(14.0, "😀\u{fe0f}").is_none() {
         return;
     }
     let size = 20.0;
@@ -757,12 +757,52 @@ fn a_ligature_asked_for_again_is_the_one_shaped() {
     assert!(cache.ligatures(FontKind::Ui, false, 14.0, "->").is_some());
 }
 
+/// A sequence is shaped by the configured color emoji font when that has every character of it
+/// that is drawn, else by the platform's.
+#[test]
+fn emoji_sequences_take_the_configured_font_that_has_them() {
+    use crate::text::test_font::flag_font;
+
+    // Regional indicators A, C and N and the white flag, each 500 units wide; C and N in a row
+    // are one glyph 900 units wide.
+    let chars = ['\u{1f1e6}', '\u{1f1e8}', '\u{1f1f3}', '🏳'];
+    let flags = flag_font("CpuiFlags", &chars, ['\u{1f1e8}', '\u{1f1f3}']);
+    let set = FontSet {
+        mono: vec![crate::FontSpec::Bytes(flags.leak())],
+        ..FontSet::default()
+    };
+    let mut cache = GlyphCache::new(Fonts::load(&set).expect("the system has an interface font"));
+    let (configured, _) = cache.fonts.emoji_face("🇨🇳").expect("the font is built in");
+    let platform = cache.fonts.emoji_face("😀").map(|(slot, _)| slot);
+    assert_ne!(platform, Some(configured));
+    // The font's rule joins the two letters of its flag, and no others.
+    let flag = cache.shaped(14.0, "🇨🇳").expect("the font has both letters");
+    assert_eq!((flag.slot, flag.glyphs.len()), (configured, 1));
+    assert!((flag.advance() - 0.9).abs() < 0.01, "{:?}", flag.glyphs);
+    let letters = cache.shaped(14.0, "🇨🇦").expect("the font has both letters");
+    assert_eq!((letters.slot, letters.glyphs.len()), (configured, 2));
+    assert!(
+        (letters.advance() - 1.0).abs() < 0.01,
+        "{:?}",
+        letters.glyphs
+    );
+    // The selector is not drawn, so the font need not have it.
+    let white = cache.shaped(14.0, "🏳\u{fe0f}").expect("the font has the flag");
+    assert_eq!((white.slot, white.glyphs.len()), (configured, 1));
+    // A sequence it has only part of, or none of, is left to the platform's font, which may
+    // compose it; without one it is drawn per character.
+    for unit in ["🏳\u{fe0f}\u{200d}🌈", "😀\u{fe0f}"] {
+        let other = cache.shaped(14.0, unit).map(|shaped| shaped.slot);
+        assert!(other.is_none() || other == platform, "{unit}: {other:?}");
+    }
+}
+
 #[test]
 fn a_space_after_an_emoji_takes_the_text_font() {
     let fonts = Fonts::load(&FontSet::default()).expect("the system has a monospace font");
     let mut cache = GlyphCache::new(fonts);
     // Nothing to compare without a color emoji font.
-    if cache.fonts.emoji_face().is_none() {
+    if cache.fonts.emoji_face("😀").is_none() {
         return;
     }
     let style = FontStyle::default();
@@ -800,4 +840,42 @@ fn the_gasp_table_tells_where_to_grid_fit() {
     assert!(!grid_fits_at(Some(&gasp(0, &[(0xffff, 0x02)])), 16));
     // Without a table, or with a short one, fonts are grid-fitted as before.
     assert!(grid_fits_at(None, 16) && grid_fits_at(Some(&[0, 1]), 16));
+}
+
+#[test]
+fn open_type_features_substitute_cell_glyphs() {
+    use crate::FontFeature;
+    use crate::FontFeatures;
+    use crate::FontSpec;
+    use crate::text::test_font::font_with_substitution;
+
+    let bytes: &'static [u8] = Box::leak(
+        font_with_substitution(
+            "TestFeatures",
+            &[('a', 500, [0, 0, 500, 700]), ('b', 700, [0, 0, 700, 700])],
+            b"ss01",
+            'a',
+            'b',
+        )
+        .into_boxed_slice(),
+    );
+    let features = FontFeatures {
+        mono: vec![FontFeature::on(*b"ss01")],
+        ..FontFeatures::default()
+    };
+    let set = FontSet {
+        ui: vec![FontSpec::Bytes(bytes)],
+        mono: vec![FontSpec::Bytes(bytes)],
+        features,
+        ..FontSet::default()
+    };
+    let mut cache = GlyphCache::new(Fonts::load(&set).expect("the test fonts load"));
+    let style = FontStyle::default();
+    let ui = cache.lookup_styled(FontKind::Ui, style, 20.0, 'a');
+    let mono = cache.lookup_styled(FontKind::Mono, style, 20.0, 'a');
+    assert_eq!((ui.slot, ui.glyph, ui.advance), (mono.slot, 1, 10.0));
+    assert_eq!((mono.glyph, mono.advance), (2, 14.0));
+    // Characters the feature does not replace keep their own glyph.
+    let other = cache.lookup_styled(FontKind::Mono, style, 20.0, 'b');
+    assert_eq!((other.glyph, other.advance), (2, 14.0));
 }

@@ -2,11 +2,12 @@
 
 use std::cell::Cell;
 use std::fmt;
+use std::time::Duration;
 
-use crate::common::window;
+use crate::common::{highlight, rect_center, row_span, window};
 use cpui::accesskit::Role;
 use cpui::{App, Key, Sizing, Ui};
-use cpui_test::Harness;
+use cpui_test::{Harness, Setup};
 
 const FRUITS: [(u8, &str); 5] = [
     (1, "Apple"),
@@ -415,6 +416,54 @@ fn several_options_are_chosen_and_removed() {
     assert_eq!(harness.app.changes, 6);
 }
 
+/// Text and a list key in one frame act in the order they arrived, whether the list was open.
+#[test]
+fn typed_text_and_a_list_key_in_one_frame_act_in_order() {
+    let mut harness = window(Many {
+        fruits: vec![1],
+        changes: 0,
+    });
+    harness.click_at(harness.only(Role::ComboBox).center());
+    harness.frame();
+    harness.ctx.input.text.push_str("Grape");
+    harness.ctx.input.push_key(Key::Enter);
+    harness.frame();
+    assert_eq!(harness.app.fruits, [1, 5]);
+
+    // The closed field opens on the text and Enter chooses from the filtered list.
+    let mut harness = window(Many {
+        fruits: vec![1],
+        changes: 0,
+    });
+    harness.click_at(harness.only(Role::ComboBox).center());
+    harness.frame();
+    harness.key(Key::Escape);
+    harness.frame();
+    assert_eq!(harness.only(Role::ComboBox).node.is_expanded(), Some(false));
+    harness.ctx.input.text.push_str("Grape");
+    harness.ctx.input.push_key(Key::Enter);
+    harness.frame();
+    assert_eq!(harness.app.fruits, [1, 5]);
+}
+
+/// An input method's composition keeps the chosen options until it ends.
+#[test]
+fn an_input_method_composition_leaves_the_chosen_options_alone() {
+    for key in [Key::Backspace, Key::Enter] {
+        let mut harness = window(Many {
+            fruits: vec![1],
+            changes: 0,
+        });
+        harness.click_at(harness.only(Role::ComboBox).center());
+        harness.frame();
+        assert_eq!(harness.only(Role::ComboBox).node.is_expanded(), Some(true));
+        harness.compose("ni");
+        harness.key(key);
+        assert_eq!(harness.ctx.input.preedit, "ni");
+        assert_eq!(harness.app.fruits, [1]);
+    }
+}
+
 /// Tags the user may create: the app adds each one to its options and chooses it.
 #[derive(Default)]
 struct Tags {
@@ -574,6 +623,160 @@ fn a_long_list_builds_and_formats_the_options_near_view_and_follows_the_keyboard
     assert_eq!(harness.only(Role::ListBox).node.size_of_set(), Some(0));
     harness.key(Key::Enter);
     assert_eq!(harness.app.value, 100);
+}
+
+#[test]
+fn the_highlight_follows_the_active_option() {
+    let mut harness = window(Page::default());
+    open(&mut harness);
+    let apple = harness.get(Role::ListBoxOption, "Apple").rect();
+    let apricot = harness.get(Role::ListBoxOption, "Apricot").rect();
+    let (x, top, bottom) = (apple.x + 5.0, apple.y - 2.0, apricot.bottom() + 2.0);
+    assert_eq!(highlight(&harness, x, top, bottom), row_span(apple));
+    harness.key(Key::Down);
+    assert_eq!(highlight(&harness, x, top, bottom), row_span(apricot));
+}
+
+#[test]
+fn enter_chooses_the_active_option_before_the_highlight_arrives() {
+    let mut harness = Harness::with(Setup::new().size(400, 300).motion(true), Page::default());
+    open(&mut harness);
+    harness.settle();
+    let apple = harness.get(Role::ListBoxOption, "Apple").rect();
+    let x = apple.x + 5.0;
+    let span =
+        |harness: &Harness<Page>| highlight(harness, x, apple.y - 2.0, apple.bottom() + 60.0);
+    assert_eq!(span(&harness), row_span(apple));
+    harness.key(Key::Down);
+    assert_eq!(span(&harness), row_span(apple), "no time passed yet");
+    harness.key(Key::Enter);
+    assert_eq!(harness.app.fruit, 2, "Enter chose the active option");
+}
+
+#[test]
+fn reversing_retargets_the_highlight_from_where_it_is() {
+    let mut harness = Harness::with(Setup::new().size(400, 300).motion(true), Page::default());
+    open(&mut harness);
+    harness.settle();
+    let apple = harness.get(Role::ListBoxOption, "Apple").rect();
+    let apricot = harness.get(Role::ListBoxOption, "Apricot").rect();
+    let x = apple.x + 5.0;
+    let span =
+        |harness: &Harness<Page>| highlight(harness, x, apple.y - 40.0, apricot.bottom() + 40.0);
+    harness.key(Key::Down);
+    harness.advance(Duration::from_millis(50));
+    let moving = span(&harness).expect("the highlight is moving");
+    assert!(
+        moving.0 > apple.y && moving.0 < apricot.y,
+        "between rows: {moving:?}"
+    );
+    harness.key(Key::Up);
+    assert_eq!(
+        span(&harness),
+        Some(moving),
+        "it carries on from where it is"
+    );
+    harness.advance(Duration::from_millis(400));
+    assert_eq!(span(&harness), row_span(apple));
+}
+
+#[test]
+fn the_highlight_stays_with_its_row_as_the_list_scrolls_and_clips() {
+    const LONG: [(usize, &str); 16] = [
+        (0, "Option 00"),
+        (1, "Option 01"),
+        (2, "Option 02"),
+        (3, "Option 03"),
+        (4, "Option 04"),
+        (5, "Option 05"),
+        (6, "Option 06"),
+        (7, "Option 07"),
+        (8, "Option 08"),
+        (9, "Option 09"),
+        (10, "Option 10"),
+        (11, "Option 11"),
+        (12, "Option 12"),
+        (13, "Option 13"),
+        (14, "Option 14"),
+        (15, "Option 15"),
+    ];
+
+    struct Long {
+        value: usize,
+    }
+
+    impl App for Long {
+        fn ui(&mut self, ui: &mut Ui<'_>) {
+            ui.button("Other");
+            ui.combobox(&mut self.value, &LONG).w(200);
+        }
+    }
+
+    let mut harness = Harness::with(Setup::new().size(400, 300).motion(true), Long { value: 0 });
+    harness.click_at(harness.only(Role::ComboBox).center());
+    harness.settle();
+    let panel = harness.only(Role::ListBox).rect();
+    let at = rect_center(panel);
+    // The pointer rests in the list: it takes over the highlight only when it moves, so the
+    // keyboard and the scrolls below leave the active option alone.
+    harness.move_to(at);
+    harness.settle();
+    let on = harness
+        .all(Role::ListBoxOption)
+        .into_iter()
+        .find(|row| row.rect().y <= at.1 && at.1 < row.rect().bottom())
+        .and_then(|row| row.node.position_in_set())
+        .expect("the pointer is over an option");
+    for _ in on..8 {
+        harness.key(Key::Down);
+    }
+    harness.settle();
+    let active = harness.get(Role::ListBoxOption, "Option 08").rect();
+    let x = active.x + 5.0;
+    let span = |harness: &Harness<Long>| highlight(harness, x, panel.y, panel.bottom());
+    assert_eq!(span(&harness), row_span(active));
+
+    // Scrolling the list moves the highlight with its row at once.
+    harness.scroll_at(at, 0.0, 28.0);
+    let active = harness.get(Role::ListBoxOption, "Option 08").rect();
+    assert_eq!(span(&harness), row_span(active));
+    harness.scroll_at(at, 0.0, -28.0);
+    let active = harness.get(Role::ListBoxOption, "Option 08").rect();
+    assert_eq!(span(&harness), row_span(active));
+
+    // A scroll while the highlight is moving carries it along with its rows.
+    harness.key(Key::Down);
+    harness.advance(Duration::from_millis(50));
+    let moving = span(&harness).expect("the highlight is moving");
+    let next = harness.get(Role::ListBoxOption, "Option 09").rect().y;
+    harness.scroll_at(at, 0.0, 28.0);
+    let moved = span(&harness).expect("the highlight is still shown");
+    let next = next - harness.get(Role::ListBoxOption, "Option 09").rect().y;
+    assert_ne!(next, 0.0, "the list scrolled");
+    assert_eq!(moved.0, moving.0 - next);
+    harness.advance(Duration::from_millis(400));
+    let active = harness.get(Role::ListBoxOption, "Option 09").rect();
+    assert_eq!(span(&harness), row_span(active));
+
+    // Scrolled out of view, the highlight is clipped away with its row.
+    harness.scroll_at(at, 0.0, -400.0);
+    harness.settle();
+    let panel = harness.only(Role::ListBox).rect();
+    assert_eq!(highlight(&harness, x, panel.y, panel.bottom()), None);
+}
+
+#[test]
+fn filtering_out_the_active_option_drops_the_highlight() {
+    let mut harness = window(Page::default());
+    open(&mut harness);
+    let apple = harness.get(Role::ListBoxOption, "Apple").rect();
+    let x = apple.x + 5.0;
+    let panel = harness.only(Role::ListBox).rect();
+    assert!(highlight(&harness, x, panel.y, panel.bottom()).is_some());
+    harness.type_text("zz");
+    harness.frame();
+    assert!(options(&harness).is_empty());
+    assert_eq!(highlight(&harness, x, panel.y, panel.bottom()), None);
 }
 
 #[test]

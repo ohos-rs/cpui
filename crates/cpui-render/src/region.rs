@@ -29,10 +29,10 @@ impl Region {
         if rect.is_empty() {
             return;
         }
-        // Merge until disjoint, so no pixel is drawn twice.
+        // Merge until disjoint, so no pixel is drawn twice, and until no two share a full edge:
+        // touching rectangles cost a slot and a damage call each while their union costs one.
         let mut merged = rect;
-        let overlaps = |a: IRect, b: IRect| !a.intersect(b).is_empty();
-        while let Some(i) = (0..self.count).find(|&i| overlaps(self.rects[i], merged)) {
+        while let Some(i) = (0..self.count).find(|&i| joins(self.rects[i], merged)) {
             merged = self.rects[i].union(merged);
             self.remove(i);
         }
@@ -72,6 +72,15 @@ impl Region {
 
 fn area(r: IRect) -> i64 {
     r.pixels() as i64
+}
+
+/// Whether `a` and `b` overlap, or abut along a full edge so their union is a rectangle.
+fn joins(a: IRect, b: IRect) -> bool {
+    if !a.intersect(b).is_empty() {
+        return true;
+    }
+    (a.x0 == b.x0 && a.x1 == b.x1 && (a.y0 == b.y1 || a.y1 == b.y0))
+        || (a.y0 == b.y0 && a.y1 == b.y1 && (a.x0 == b.x1 || a.x1 == b.x0))
 }
 
 #[cfg(test)]

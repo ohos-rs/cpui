@@ -6,7 +6,8 @@ use super::scroll::{ScrollSetup, Scrollbar};
 use super::text::InheritedFont;
 use super::{Kind, OverlayPlace, Response, Ui};
 use crate::element::Content;
-use crate::layout::Place;
+use crate::layout::{MAX_SCALE, MIN_SCALE, Place, Transform, sanitize_scale, sanitize_translate};
+use crate::motion::MotionEffect;
 use crate::style::{Align, BoxShadow, Edges, Gradient, Length, Look, Sizing, Style};
 use crate::theme::Theme;
 
@@ -51,6 +52,12 @@ pub struct Container<'u, 'a> {
     both_axes: bool,
     setup: ScrollSetup,
     drag_window: bool,
+    /// 2D scale and translation applied to the container's children.
+    child_scale: f32,
+    child_translate: (f32, f32),
+    /// Grid column and row stretch weight ranges in `Tree::grid_weights`.
+    col_weights: (u32, u32),
+    row_weights: (u32, u32),
     placed: bool,
 }
 
@@ -112,6 +119,10 @@ impl<'u, 'a> Container<'u, 'a> {
             both_axes: false,
             setup: ScrollSetup::default(),
             drag_window: false,
+            child_scale: 1.0,
+            child_translate: (0.0, 0.0),
+            col_weights: (0, 0),
+            row_weights: (0, 0),
             placed: false,
         }
     }
@@ -970,6 +981,136 @@ impl<'u, 'a> Container<'u, 'a> {
         self
     }
 
+    /// Scales the container's children and their subtrees by `factor`.
+    ///
+    /// Scaling pivots around the container's content top-left corner, for zoomable views such as
+    /// node graphs, diagrams or previews. To scale the entire interface including popups, menus
+    /// and text, use [`Options::zoom`](crate::Options::zoom) or [`Ui::set_zoom`] instead. The
+    /// container's own box (size, padding, background, border, radius, shadow and clip) stays in
+    /// its parent's coordinate space; its children are laid out at unscaled sizes and drawn,
+    /// hit-tested, focused and described to assistive technology at the scaled coordinates. A
+    /// content-sized container fits the scaled bounds of its children; a fixed or filling one
+    /// gives its children `1 / factor` as much local room. Pair with
+    /// [`translate`](Container::translate) to pan and
+    /// [`overflow_hidden`](Container::overflow_hidden) to clip to a viewport.
+    ///
+    /// `factor` is clamped to `0.05..=16.0` (and composed nested scales stay within that range);
+    /// non-positive or non-finite values fall back to `1.0`. Text keeps its unscaled layout
+    /// advances and is rasterized crisply at the scaled size. Popups, menus, tooltips, selects,
+    /// comboboxes and overlays declared inside open at unscaled sizes in window coordinates,
+    /// anchored to the widget's transformed bounds. [`Ui::pointer`] and [`Response::rect`] report window
+    /// logical coordinates; divide their difference by [`Ui::subtree_scale`] to recover local
+    /// coordinates. A scroll area or an overlay ignores this method; place a scaled container
+    /// inside one, or a scroll area inside a scaled container, instead.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # let zoom = 0.75_f32;
+    /// # cpui::doctest::show(move |ui| {
+    /// ui.stack().fill().overflow_hidden().scale(zoom).children(|ui| {
+    ///     ui.card().absolute().left(40).top(40).w(200).children(|ui| {
+    ///         ui.heading("Node A");
+    ///         ui.button("Run");
+    ///     });
+    /// });
+    /// # });
+    /// ```
+    pub fn scale(mut self, factor: f32) -> Self {
+        self.child_scale = sanitize_scale(factor);
+        self
+    }
+
+    /// Shifts the container's children and their subtrees by `(x, y)` logical pixels.
+    ///
+    /// The shift applies in the container's own coordinate space after
+    /// [`scale`](Container::scale): a child point `(lx, ly)` maps to
+    /// `(content_x + x + lx * scale, content_y + y + ly * scale)`. The container's own size does
+    /// not change. Non-finite values count as `0`. A scroll area or an overlay ignores it; place a
+    /// translated container inside one instead.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # let (zoom, pan) = (1.25_f32, (80.0_f32, -40.0_f32));
+    /// # cpui::doctest::show(move |ui| {
+    /// ui.stack()
+    ///     .fill()
+    ///     .overflow_hidden()
+    ///     .scale(zoom)
+    ///     .translate(pan.0, pan.1)
+    ///     .children(|ui| {
+    ///         ui.card().absolute().left(20).top(20).w(180).children(|ui| {
+    ///             ui.text("Panned and zoomed");
+    ///         });
+    ///     });
+    /// # });
+    /// ```
+    pub fn translate(mut self, x: impl Length, y: impl Length) -> Self {
+        self.child_translate = (sanitize_translate(x.px()), sanitize_translate(y.px()));
+        self
+    }
+
+    /// Relative width weights for the columns of a [`grid_cols`](Ui::grid_cols) or
+    /// [`grid`](Ui::grid) container.
+    ///
+    /// Columns share the available width in proportion to their weights; columns beyond `weights`
+    /// default to `1.0`, and non-positive or non-finite values fall back to `1.0`. A child with
+    /// [`col_span`](Container::col_span) receives the sum of the weights of the columns it spans.
+    /// Ignored on containers that are not grids.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # cpui::doctest::show(move |ui| {
+    /// ui.grid_cols(3).col_weights(&[1.0, 2.0, 1.0]).gap(8).children(|ui| {
+    ///     ui.card().children(|ui| {
+    ///         ui.text("Left");
+    ///     });
+    ///     ui.card().children(|ui| {
+    ///         ui.text("Wide center");
+    ///     });
+    ///     ui.card().children(|ui| {
+    ///         ui.text("Right");
+    ///     });
+    /// });
+    /// # });
+    /// ```
+    pub fn col_weights(mut self, weights: &[f32]) -> Self {
+        if self.style.columns > 0 || self.style.column_min > 0.0 {
+            self.col_weights = self.ui.ctx.tree.push_grid_weights(weights);
+        }
+        self
+    }
+
+    /// Relative height weights for the rows of a [`grid_cols`](Ui::grid_cols) or
+    /// [`grid`](Ui::grid) container with a definite height (fixed, filling or `min_h` taller than
+    /// the content).
+    ///
+    /// Rows share the available height in proportion to their weights while keeping at least their
+    /// content height; rows beyond `weights` default to `1.0`, and non-positive or non-finite
+    /// values fall back to `1.0`. Ignored on content-sized or non-grid containers.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # cpui::doctest::show(move |ui| {
+    /// ui.grid_cols(2).h(240).row_weights(&[1.0, 2.0]).gap(8).children(|ui| {
+    ///     for label in ["A", "B", "C", "D"] {
+    ///         ui.card().children(|ui| {
+    ///             ui.text(label);
+    ///         });
+    ///     }
+    /// });
+    /// # });
+    /// ```
+    pub fn row_weights(mut self, weights: &[f32]) -> Self {
+        if self.style.columns > 0 || self.style.column_min > 0.0 {
+            self.row_weights = self.ui.ctx.tree.push_grid_weights(weights);
+        }
+        self
+    }
+
     /// Applies `f` when `condition` is true.
     ///
     /// # Examples
@@ -1139,12 +1280,28 @@ impl<'u, 'a> Container<'u, 'a> {
                 let disabled = ui.disabled;
                 let mut response = ui.respond(id);
                 let node = ui.open(self.style, Content::Box);
+                let outer_scale = ui.subtree_scale;
+                let total_scale = (outer_scale * self.child_scale).clamp(MIN_SCALE, MAX_SCALE);
+                let local_scale = total_scale / outer_scale;
+                let transform = Transform {
+                    scale: local_scale,
+                    x: self.child_translate.0,
+                    y: self.child_translate.1,
+                };
+                if !transform.is_identity() {
+                    ui.ctx.tree.set_child_transform(node, transform);
+                    ui.subtree_scale = total_scale;
+                }
+                if self.col_weights.1 > 0 || self.row_weights.1 > 0 {
+                    ui.ctx.tree.set_grid_weights(node, self.col_weights, self.row_weights);
+                }
                 let (widgets, focusables) = (ui.ctx.widgets.len(), ui.ctx.focusables.len());
                 let interactive = respond || states || self.drag_window;
                 if interactive && !disabled {
                     ui.ctx.widgets.push((id, node));
                 }
                 let result = ui.nested(id, f);
+                ui.subtree_scale = outer_scale;
                 ui.ctx.tree.close();
                 if self.drag_window && !disabled {
                     let ctx = &mut *ui.ctx;
@@ -1395,7 +1552,7 @@ impl<'a> Ui<'a> {
     /// corners of a control; size and round it as any container.
     ///
     /// Declare it in place of the content, with about the same size, so that nothing moves when
-    /// the content arrives. It redraws continuously, unless the theme has no motion.
+    /// the content arrives. It redraws continuously, unless control feedback motion is off.
     ///
     /// # Examples
     ///
@@ -1413,7 +1570,7 @@ impl<'a> Ui<'a> {
     pub fn skeleton(&mut self) -> Container<'_, 'a> {
         let t = self.ctx.theme;
         // Between full and half strength and back, every two seconds.
-        let strength = if t.motion > 0.0 {
+        let strength = if t.motion_enabled(MotionEffect::Feedback) {
             let elapsed = self.elapsed().as_secs_f32();
             self.ctx.repaint = true;
             0.75 + 0.25 * (elapsed * std::f32::consts::PI).cos()

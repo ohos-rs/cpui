@@ -127,8 +127,9 @@ fn gradients_follow_their_shape_blend_premultiplied_and_dither() {
     let (red, blue) = (|p: u32| (p >> 16) & 0xff, |p: u32| p & 0xff);
     assert!(red(px[10 * 100]) > 250 && red(px[10 * 100 + 99]) < 5);
     assert!((120..=135).contains(&red(px[10 * 100 + 50])) && blue(px[10 * 100 + 50]) == 0);
-    // Brightest at the center, darkest toward the corners.
-    assert!(blue(px[30 * 100 + 50]) > 240 && blue(px[20 * 100]) < 20);
+    // Brightest at the center, darkest toward the corners (linear sRGB keeps the low-end falloff
+    // lifted compared to raw sRGB interpolation).
+    assert!(blue(px[30 * 100 + 50]) > 240 && blue(px[20 * 100]) < 60);
     assert_eq!(blue(px[50 * 100 + 50]), 2);
     let block: Vec<u32> = (44..48)
         .flat_map(|y| (10..14).map(move |x| y * 100 + x))
@@ -569,9 +570,9 @@ fn hinted_font() -> Option<FontSpec> {
     path.is_file().then_some(FontSpec::Path(path))
 }
 
-/// Hinting leaves fewer partial pixels at whole pixel sizes, none between, and keeps advances.
+/// Hinting leaves fewer partial pixels at whole and fractional sizes while keeping advances.
 #[test]
-fn hinting_sharpens_horizontal_stems_at_whole_pixel_sizes_and_keeps_advances() {
+fn hinting_sharpens_horizontal_stems_and_keeps_advances() {
     let Some(font) = hinted_font() else {
         return;
     };
@@ -580,8 +581,8 @@ fn hinting_sharpens_horizontal_stems_at_whole_pixel_sizes_and_keeps_advances() {
     let draw = |hinting: bool, size: f32| {
         let black = Color::hex(0x000000);
         let mut renderer = Renderer::offscreen_with(
-            120.0,
-            24.0,
+            160.0,
+            32.0,
             1.0,
             black,
             &fonts(&[], std::slice::from_ref(&font)),
@@ -591,7 +592,7 @@ fn hinting_sharpens_horizontal_stems_at_whole_pixel_sizes_and_keeps_advances() {
         let mut end = 0.0;
         renderer.draw(|frame| {
             let (all, white) = (frame.bounds(), Color::hex(0xffffff));
-            end = frame.text(Font::mono(size), (4.0, 17.0), "EFHLTZ=_-+", white, all);
+            end = frame.text(Font::mono(size), (4.0, 22.0), "EFHLTZ=_-+", white, all);
         });
         let image = renderer.snapshot().unwrap();
         let ink = |p: &u32| (p & 0xff).min(255 - (p & 0xff));
@@ -601,6 +602,8 @@ fn hinting_sharpens_horizontal_stems_at_whole_pixel_sizes_and_keeps_advances() {
             image.pixels.clone(),
         )
     };
+    // Whole pixel sizes run font instructions to sharpen stems while keeping advances; fractional
+    // physical sizes stay unhinted so autohinter rounding does not soften stems or distort CJK.
     let (plain_end, plain, _) = draw(false, 13.0);
     let (hinted_end, hinted, _) = draw(true, 13.0);
     assert_eq!(hinted_end, plain_end);
@@ -608,15 +611,121 @@ fn hinting_sharpens_horizontal_stems_at_whole_pixel_sizes_and_keeps_advances() {
         (hinted as f32) < plain as f32 * 0.9,
         "unhinted {plain}, hinted {hinted}"
     );
-    // Between whole pixels, the font's instructions would snap stems as for another size.
-    assert!(draw(true, 13.25).2 == draw(false, 13.25).2);
+
+    let (frac_plain_end, _, frac_plain_px) = draw(false, 17.5);
+    let (frac_hinted_end, _, frac_hinted_px) = draw(true, 17.5);
+    assert_eq!(frac_hinted_end, frac_plain_end);
+    assert_eq!(frac_hinted_px, frac_plain_px);
+}
+
+#[test]
+fn text_contrast_adjusts_ink_weight_and_updates_cached_glyphs() {
+    let mut renderer = Renderer::offscreen(120.0, 28.0, 1.0, Color::hex(0x000000)).unwrap();
+    let mut ink = |contrast| {
+        renderer.font_system().set_text_contrast(contrast);
+        renderer.draw(|frame| {
+            let (all, white) = (frame.bounds(), Color::hex(0xffffff));
+            frame.text(Font::ui(14.0), (4.0, 20.0), "Handgloves", white, all);
+        });
+        renderer
+            .snapshot()
+            .unwrap()
+            .pixels
+            .iter()
+            .map(|p| u64::from(p & 0xff))
+            .sum::<u64>()
+    };
+    let light = ink(Some(1000));
+    let default = ink(None);
+    let stock_windows = ink(Some(1400));
+    let bold = ink(Some(2000));
+    assert_eq!(
+        stock_windows, default,
+        "stock Windows ClearType contrast (1400) must match default weight"
+    );
+    assert!(
+        light < default && default < bold,
+        "expected light ({light}) < default ({default}) < bold ({bold})"
+    );
+    // Light ink gets the stronger coverage curve even inside a light-background window (such as
+    // white text on a dark tooltip or primary button).
+    let mut on_light = Renderer::offscreen(120.0, 28.0, 1.0, Color::hex(0xffffff)).unwrap();
+    let mut on_dark = Renderer::offscreen(120.0, 28.0, 1.0, Color::hex(0x000000)).unwrap();
+    for renderer in [&mut on_light, &mut on_dark] {
+        renderer.draw(|frame| {
+            let all = frame.bounds();
+            frame.rect(all, Color::hex(0x000000));
+            frame.text(
+                Font::ui(14.0),
+                (4.0, 20.0),
+                "Handgloves",
+                Color::hex(0xffffff),
+                all,
+            );
+        });
+    }
+    assert_eq!(
+        on_light.snapshot().unwrap().pixels,
+        on_dark.snapshot().unwrap().pixels
+    );
+
+    // At 1× scale, dark ink on a light background and light ink on a dark background stay closely
+    // balanced in total ink and solid (>80% covered) pixels in both grayscale and subpixel (#578).
+    let weight_of = |bg: u32, fg: u32, antialias: TextAntialias| {
+        let mut r = Renderer::offscreen(220.0, 24.0, 1.0, Color::hex(bg)).unwrap();
+        r.set_text_antialias(antialias);
+        r.draw(|frame| {
+            frame.text(
+                Font::mono(13.0),
+                (4.0, 17.0),
+                "\"copyFormatting\": none,",
+                Color::hex(fg),
+                frame.bounds(),
+            );
+        });
+        let snap = r.snapshot().unwrap();
+        let channel = |p: u32, s: u32| ((p >> s) & 0xff) as f32;
+        let mut ink = 0.0f32;
+        let mut solid = 0u32;
+        for &p in &snap.pixels {
+            let cov = [16, 8, 0]
+                .into_iter()
+                .filter_map(|s| {
+                    let span = (channel(fg, s) - channel(bg, s)).abs();
+                    (span > 16.0).then(|| (channel(p, s) - channel(bg, s)).abs() / span)
+                })
+                .sum::<f32>()
+                / 3.0;
+            ink += cov;
+            if cov > 0.8 {
+                solid += 1;
+            }
+        }
+        (ink, solid)
+    };
+    for aa in [
+        TextAntialias::Grayscale,
+        TextAntialias::Subpixel(SubpixelOrder::Rgb),
+    ] {
+        let (dark_ink, dark_solid) = weight_of(0xfbfbfb, 0x7a1f6b, aa);
+        let (light_ink, light_solid) = weight_of(0x1e1f24, 0xd0d0d0, aa);
+        let ratio = light_ink / dark_ink;
+        assert!(
+            (0.90..=1.15).contains(&ratio),
+            "{aa:?}: dark_ink={dark_ink:.1}/{dark_solid}, light_ink={light_ink:.1}/{light_solid}"
+        );
+        assert!(
+            dark_solid * 10 >= light_solid * 7,
+            "{aa:?}: dark_solid={dark_solid} too thin vs light_solid={light_solid}"
+        );
+    }
 }
 
 #[test]
 fn emoji_are_rasterized_once_whatever_the_pen_position() {
     let mut renderer = Renderer::offscreen(200.0, 60.0, 1.0, Color::hex(0xffffff)).unwrap();
     // Skip without a color emoji font; fontconfig may substitute one lacking emoji.
-    let has_emoji = (renderer.fonts.0.borrow_mut().fonts.emoji_face())
+    let has_emoji = (renderer.fonts.0.borrow_mut().fonts.emoji_face("😀"))
         .is_some_and(|(_, face)| face.glyph('😀') != 0);
     if !has_emoji {
         return;
@@ -1261,4 +1370,44 @@ fn tabular_figures_give_digits_one_width() {
     assert_eq!(fs.measure(tabular, "1111"), fs.measure(tabular, "8888"));
     let caret = fs.caret_x(tabular, "18", crate::Direction::Ltr, 1);
     assert_eq!(caret * 2.0, fs.measure(tabular, "18"), "carets follow");
+}
+
+#[test]
+fn preloaded_fonts_load_on_a_worker_thread() {
+    fn assert_send<T: Send>() {}
+    assert_send::<FontPreload>();
+
+    let preload = std::thread::spawn(|| FontPreload::new(&FontSet::default()))
+        .join()
+        .expect("preload thread panicked")
+        .expect("system fonts");
+    let mut renderer = Renderer::offscreen_with_preload(80.0, 30.0, 1.0, Color::hex(0), preload);
+    let mut direct = Renderer::offscreen(80.0, 30.0, 1.0, Color::hex(0)).unwrap();
+    let font = Font::mono(14.0);
+    assert_eq!(
+        renderer.font_system().metrics(font).cell,
+        direct.font_system().metrics(font).cell
+    );
+    assert_eq!(
+        renderer.font_system().measure(font, "hello"),
+        direct.font_system().measure(font, "hello")
+    );
+    let paint = |frame: &mut Frame<'_>| {
+        let clip = frame.bounds();
+        let cell = frame.metrics(font).cell;
+        frame.cell_ascii_run(
+            font,
+            (4.0, 22.0),
+            cell,
+            "hello 123",
+            Color::hex(0xffffff),
+            clip,
+        );
+    };
+    renderer.draw(paint);
+    direct.draw(paint);
+    assert_eq!(
+        renderer.snapshot().unwrap().pixels,
+        direct.snapshot().unwrap().pixels
+    );
 }

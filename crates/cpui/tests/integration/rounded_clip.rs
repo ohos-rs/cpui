@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 use cpui::{
     App, Bitmap, Color, Context, FillRule, Frame, Offscreen, Path, Rect, Sizing, Style, Theme, Ui,
 };
+use cpui_test::{Harness, Setup};
 
 fn pixel(target: &Offscreen, x: u32, y: u32) -> u32 {
     let snap = target.snapshot();
@@ -141,10 +142,11 @@ fn rounded_overflow_hidden_clips_children_borders_nested_and_toggling() {
     assert_eq!(pixel(&target, 76, 38), 0xff11_1111, "left border intact");
     assert_eq!(pixel(&target, 135, 38), 0xff11_1111, "right border intact");
 
-    // 3. Odd 41×41 circle at (144, 8): corners show backdrop, center shows the red photo.
-    assert_eq!(pixel(&target, 145, 9), bg);
-    assert_eq!(pixel(&target, 183, 47), bg);
-    assert_eq!(pixel(&target, 164, 28), 0xffdc_2626);
+    // 3. Odd 41×41 circle at (144, 18) (centered in the 60px row): corners show backdrop, center
+    // shows the red photo.
+    assert_eq!(pixel(&target, 145, 19), bg);
+    assert_eq!(pixel(&target, 183, 57), bg);
+    assert_eq!(pixel(&target, 164, 38), 0xffdc_2626);
 
     // 4. Nested rounded clips at (8, 76): outer top-left corner shows backdrop, inner bottom-right
     // corner shows outer blue, inner center shows red.
@@ -368,4 +370,80 @@ fn translucent_rounded_borders_blend_each_pixel_once_at_any_position() {
             }
         }
     }
+}
+
+/// A fractional rounded-clip border draws the same width under a subtree scale as at the same
+/// display scale.
+#[test]
+fn a_rounded_clip_border_matches_the_display_scale_under_a_subtree_scale() {
+    struct BoxApp {
+        zoom: f32,
+        child: bool,
+        width: f32,
+    }
+
+    impl App for BoxApp {
+        fn ui(&mut self, ui: &mut Ui<'_>) {
+            ui.stack().fill().scale(self.zoom).children(|ui| {
+                let style = Style::column()
+                    .size(100, 60)
+                    .rounded(8)
+                    .overflow_hidden()
+                    .bg(Color::hex(0xffffff))
+                    .border(self.width, Color::hex(0xff0000));
+                ui.container(style).children(|ui| {
+                    if self.child {
+                        ui.row().size(1, 1);
+                    }
+                });
+            });
+        }
+    }
+
+    let diff = |child: bool, width: f32| {
+        let draw = |dpi: f32, zoom| {
+            let setup = Setup::new().size(240.0 / dpi, 160.0 / dpi).scale(dpi);
+            let mut harness = Harness::with(setup, BoxApp { zoom, child, width });
+            harness.settle();
+            harness.snapshot().pixels.to_vec()
+        };
+        let (a, b) = (draw(2.0, 1.0), draw(1.0, 2.0));
+        assert_eq!(a.len(), b.len());
+        a.iter().zip(&b).filter(|(p, q)| p != q).count()
+    };
+
+    assert_eq!((diff(true, 0.5), diff(true, 1.5)), (0, 0));
+}
+
+/// A rounded clip keeps its inset focus ring over its children at the window edge.
+#[test]
+fn a_rounded_clip_keeps_its_inset_focus_ring_over_its_children() {
+    struct Card {
+        child: bool,
+        strength: f32,
+    }
+
+    impl App for Card {
+        fn ui(&mut self, ui: &mut Ui<'_>) {
+            let style = Style::column()
+                .size(100, 60)
+                .rounded(8)
+                .overflow_hidden()
+                .bg(Color::hex(0xffffff))
+                .focus_ring(&ui.theme(), self.strength);
+            ui.container(style).children(|ui| {
+                if self.child {
+                    ui.row().size(1, 1);
+                }
+            });
+        }
+    }
+
+    let sample = |child: bool, strength: f32| {
+        let mut harness = Harness::with(Setup::new().size(240, 160), Card { child, strength });
+        harness.settle();
+        harness.snapshot().pixels[50]
+    };
+    assert_ne!(sample(false, 0.0), sample(false, 1.0));
+    assert_ne!(sample(true, 0.0), sample(true, 1.0));
 }

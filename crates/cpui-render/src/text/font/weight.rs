@@ -233,7 +233,7 @@ impl Fonts {
         let units = i16::from(step) * 100;
         let toward = f32::from(units.signum());
         let face = (loaded.origin.as_ref())
-            .filter(|_| room && slot != self.emoji && step != 0)
+            .filter(|_| room && !self.is_emoji_slot(slot) && step != 0)
             .and_then(|(file, shift)| Face::open_at(file, shift.saturating_add(units)))
             .filter(|face| (face.gained - loaded.face.gained) * toward > 0.0);
         let derived = face.map(|face| {

@@ -63,6 +63,8 @@ pub(super) struct Layout<'r> {
     pub(super) renderer: &'r Renderer,
     pub(super) size: f32,
     pub(super) advance: f32,
+    /// Width of the text area a line is placed in, in logical pixels.
+    pub(super) area_width: f32,
     /// Measured as dots; positions remain byte positions in the real text.
     pub(super) password: bool,
     /// In the monospace font.
@@ -77,6 +79,16 @@ impl Layout<'_> {
     /// The line `pos` is on: the last one starting at or before it.
     pub(super) fn line_of(lines: &[(usize, usize)], pos: usize) -> usize {
         lines.partition_point(|&(start, _)| start <= pos).saturating_sub(1)
+    }
+
+    /// The row a caret at `pos` is drawn on, where a soft wrap shares `pos` between two rows: the
+    /// earlier one for an `affinity` of `RowEnd`, otherwise the later one as `line_of`.
+    pub(super) fn row_of(lines: &[(usize, usize)], pos: usize, affinity: Affinity) -> usize {
+        let row = Self::line_of(lines, pos);
+        match affinity == Affinity::RowEnd && row > 0 && lines[row - 1].1 == pos {
+            true => row - 1,
+            false => row,
+        }
     }
 
     pub(super) fn face(&self) -> Font {
@@ -94,6 +106,20 @@ impl Layout<'_> {
         }
     }
 
+    /// How far `line`, drawn in `dir`, is inset from the text area's left edge: nothing running
+    /// left to right, and the room its line leaves when it runs right to left.
+    fn align_left(&self, line: &str, dir: Direction) -> f32 {
+        if !dir.is_rtl() {
+            return 0.0;
+        }
+        let used = self.renderer.font_system().measure_line(self.face(), line, dir);
+        crate::wrap::align_offset(
+            crate::style::Align::Start,
+            (self.area_width - used).max(0.0),
+            dir,
+        )
+    }
+
     /// Moves to the next visual grapheme or word in the direction of the key, from `pos` drawn
     /// against its `affinity` side. Returns the new position and the side its caret is drawn
     /// against.
@@ -105,7 +131,7 @@ impl Layout<'_> {
         right: bool,
         word: bool,
     ) -> (usize, Affinity) {
-        let mut row = Self::line_of(lines, pos);
+        let mut row = Self::row_of(lines, pos, affinity);
         // A row drawn in logical order moves logically, as long as the caret stays on it or lands
         // on another such row; otherwise it must enter that row by its painted edge.
         let visual = |row: usize| bidi(text, lines[row]);
@@ -240,7 +266,7 @@ impl Layout<'_> {
             let (a, b) = (cluster.range.start, cluster.range.end);
             let first = stops.partition_point(|&i| i < a);
             let last = stops.partition_point(|&i| i <= b);
-            let count = line[a..b].chars().count().max(1);
+            let count = line[a..b].graphemes(true).count().max(1);
             for &i in &stops[first..last] {
                 // A cluster's start is against it, its end and inner boundaries before them.
                 let side = if i == a && a < b {
@@ -248,7 +274,9 @@ impl Layout<'_> {
                 } else {
                     Affinity::Before
                 };
-                let fraction = line[a..i].chars().count() as f32 / count as f32;
+                // Split it as the shaper does, by grapheme cluster, so a caret inside a
+                // multi-codepoint cluster lands where the cluster's own edge puts it.
+                let fraction = line[a..i].graphemes(true).count() as f32 / count as f32;
                 let fraction = if cluster.rtl {
                     1.0 - fraction
                 } else {
@@ -315,12 +343,14 @@ impl Layout<'_> {
             });
             return (x, 0.0);
         }
-        let i = Self::line_of(lines, pos);
+        let i = Self::row_of(lines, pos, affinity);
         let (start, end) = lines[i];
         let dir = crate::wrap::paragraph_dir(text, start);
         let at = pos.clamp(start, end) - start;
+        let line = &text[start..end];
+        let left = self.align_left(line, dir);
         (
-            self.caret_x(&text[start..end], dir, at, affinity),
+            left + self.caret_x(line, dir, at, affinity),
             i as f32 * self.advance,
         )
     }
@@ -344,10 +374,16 @@ impl Layout<'_> {
         let i = ((y / self.advance).floor().max(0.0) as usize).min(lines.len() - 1);
         let (start, end) = lines[i];
         let (line, dir) = (&text[start..end], crate::wrap::paragraph_dir(text, start));
+        // A right-to-left line is drawn inset from the left edge; measure from where it starts.
+        let x = x - self.align_left(line, dir);
         let at = self.renderer.font_system().index_at(self.face(), line, dir, x);
+        // Past the end of a row that a soft wrap continues, the caret stays on that row.
+        let wrapped = at == line.len() && lines.get(i + 1).is_some_and(|next| next.0 == end);
         // Where the direction changes, the position nearest `x` may be drawn against the
         // character after it.
-        let side = if bidi(text, (start, end)) {
+        let side = if wrapped {
+            Affinity::RowEnd
+        } else if bidi(text, (start, end)) {
             let before = self.caret_x(line, dir, at, Affinity::Before);
             let after = self.caret_x(line, dir, at, Affinity::After);
             if (x - after).abs() < (x - before).abs() {
@@ -383,6 +419,9 @@ pub(super) struct Editor<'v, 'r> {
     pub(super) id: Id,
     pub(super) value: &'v mut String,
     pub(super) cursor: Cursor,
+    /// The column a run of Up and Down keys keeps, in logical pixels; `None` until one is pressed
+    /// and after any other move or edit.
+    pub(super) goal: Option<f32>,
     /// Byte ranges of the lines; one without wrapping.
     pub(super) lines: Vec<(usize, usize)>,
     /// What a multiline input's `lines` were wrapped from, kept between frames.
@@ -428,6 +467,7 @@ impl<'v> Editor<'v, '_> {
         }
         self.value = shown;
         self.cursor = Cursor::at(start + to);
+        self.goal = None;
         self.relayout();
         Composition {
             range: start..start + preedit.len(),
@@ -487,6 +527,7 @@ impl<'v> Editor<'v, '_> {
         insert: &str,
         join: Join,
     ) {
+        self.goal = None;
         let (now, frame) = (ctx.now(), ctx.frames);
         let (history, _) =
             (ctx.histories.entry(self.id)).or_insert_with(|| (History::default(), frame));
@@ -532,6 +573,7 @@ impl<'v> Editor<'v, '_> {
             false => edit::word_at(self.value, pos),
         };
         self.cursor = Cursor::span(word.start, word.end);
+        self.goal = None;
     }
 
     /// Replaces the text with one set by assistive technology, within the limits of typing and
@@ -560,6 +602,7 @@ impl<'v> Editor<'v, '_> {
             ctx.focus = Some(id);
             ctx.focus_claimed = true;
             ctx.focus_visible = false;
+            self.goal = None;
             let (pos, side) = self.offset(at);
             match ctx.clicks {
                 2 => self.select_word(pos),
@@ -567,6 +610,7 @@ impl<'v> Editor<'v, '_> {
                 _ => self.cursor.move_to_side(pos, side, ctx.input.shift),
             }
         } else if ctx.active == Some(id) && ctx.dragged() {
+            self.goal = None;
             let (pos, side) = self.offset(at);
             self.cursor.move_to_side(pos, side, true);
         }
@@ -588,6 +632,7 @@ impl<'v> Editor<'v, '_> {
         if self.cursor.has_selection() && (selection.start..=selection.end).contains(&pos) {
             return;
         }
+        self.goal = None;
         match crate::platform::apple_keys() {
             true => self.select_word(pos),
             false => self.cursor.move_to_side(pos, side, false),
@@ -606,6 +651,7 @@ impl<'v> Editor<'v, '_> {
         (ctx.focus, ctx.focus_claimed, ctx.focus_visible) = (Some(id), true, false);
         let (pos, side) = self.offset(at);
         self.cursor.move_to_side(pos, side, false);
+        self.goal = None;
         let inserted = self.insert(ctx, &flatten(text, self.multiline), Join::Never);
         if inserted {
             self.relayout();
@@ -617,6 +663,7 @@ impl<'v> Editor<'v, '_> {
     pub(super) fn touch(&mut self, ctx: &Context, to_text: impl Fn((f32, f32)) -> (f32, f32)) {
         if let Some((end, at)) = ctx.touch.drag {
             self.cursor = move_end(self.cursor, end, self.offset(to_text(at)).0);
+            self.goal = None;
         }
     }
 
@@ -654,6 +701,7 @@ impl<'v> Editor<'v, '_> {
             }
             EditCommand::SelectAll => {
                 self.cursor = Cursor::all(self.value);
+                self.goal = None;
                 false
             }
             EditCommand::Copy => false,
@@ -719,6 +767,7 @@ impl<'v> Editor<'v, '_> {
             };
             if edited {
                 changed = true;
+                self.goal = None;
                 self.relayout();
                 continue;
             }
@@ -731,7 +780,25 @@ impl<'v> Editor<'v, '_> {
     fn navigate(&mut self, ctx: &mut Context, key: Key, shift: bool, response: &mut Response) {
         let (value, password) = (&*self.value, self.layout.password);
         let caret = self.cursor.caret;
-        let line = self.lines[Layout::line_of(&self.lines, caret)];
+        let row = Layout::row_of(&self.lines, caret, self.cursor.affinity);
+        let line = self.lines[row];
+        // Only a vertical move keeps the preferred column; any other move sets it aside.
+        let vertical = self.multiline && matches!(key, Key::Up | Key::Down);
+        let moving = matches!(
+            key,
+            Key::Left
+                | Key::Right
+                | Key::WordLeft
+                | Key::WordRight
+                | Key::Home
+                | Key::End
+                | Key::Up
+                | Key::Down
+                | Key::SelectAll
+        );
+        if moving && !vertical {
+            self.goal = None;
+        }
         match key {
             Key::Left | Key::Right if self.cursor.has_selection() && !shift => {
                 // Each end is drawn against the selected text, at the edge of the selection.
@@ -760,9 +827,20 @@ impl<'v> Editor<'v, '_> {
                 self.cursor.move_to_side(next, side, shift);
             }
             Key::Home => self.cursor.move_to(line.0, shift),
-            Key::End => self.cursor.move_to(line.1, shift),
+            Key::End => {
+                // A soft wrap shares its index between two rows: stay at the end of this one.
+                let wrapped = self.lines.get(row + 1).is_some_and(|next| next.0 == line.1);
+                let side = if wrapped {
+                    Affinity::RowEnd
+                } else {
+                    Affinity::Before
+                };
+                self.cursor.move_to_side(line.1, side, shift);
+            }
             Key::Up | Key::Down if self.multiline => {
                 let (x, y) = self.caret_point();
+                // A short row clamps the caret, not the column the next row is entered at.
+                let x = *self.goal.get_or_insert(x);
                 let dy = if key == Key::Up { -1.0 } else { 1.0 };
                 let target = y + self.layout.advance * (dy + 0.5);
                 let (pos, side) = if target < 0.0 {
@@ -846,7 +924,7 @@ impl<'v> Editor<'v, '_> {
         &mut self,
         ui: &mut Ui<'_>,
         (placeholder, highlights): (Range<u32>, Range<u32>),
-        (focused, composition): (bool, Option<&Composition>),
+        (focused, caret, composition): (bool, bool, Option<&Composition>),
         caret_point: (f32, f32),
         scroll: (f32, f32),
     ) -> (Content, Range<u32>, bool, Rect) {
@@ -913,6 +991,7 @@ impl<'v> Editor<'v, '_> {
             advance: self.layout.advance,
             placeholder: placeholder_shown,
             focused,
+            caret,
             size: self.layout.size,
             mono: self.layout.mono,
         };

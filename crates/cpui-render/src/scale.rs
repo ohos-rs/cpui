@@ -3,10 +3,9 @@
 /// Scales the `width` × `height` pixels at `(x, y)` of `rgba`, straight RGBA rows `stride` pixels
 /// wide, to `size`.
 ///
-/// Each pixel is the average of the source area it covers, partly covered pixels weighing as much
-/// as they are covered, and colors weighing by alpha so that clear pixels do not darken edges.
-/// Along an axis that grows, each pixel takes the nearest source pixel, as an image drawn larger
-/// does.
+/// Along a shrinking axis, each pixel is the area-weighted average of the source pixels it covers;
+/// along a growing axis, pixels are bilinearly interpolated between neighboring source centers.
+/// Colors are weighted by alpha so that transparent pixels do not darken edges.
 ///
 /// # Panics
 ///
@@ -78,11 +77,24 @@ impl Spans {
         let step = f64::from(source) / f64::from(target);
         for at in 0..target {
             let start = weights.len();
-            if step <= 1.0 {
-                // The nearest source pixel, as an image drawn larger takes it.
-                let source_at = u64::from(at) * u64::from(source) / u64::from(target);
-                spans.push((from as usize + source_at as usize, start..start + 1));
+            if source <= 1 || source == target {
+                let offset = if source <= 1 { 0 } else { at };
+                spans.push(((from + offset) as usize, start..start + 1));
                 weights.push(1.0);
+                continue;
+            }
+            if step < 1.0 {
+                // Bilinear interpolation between the two nearest source pixel centers.
+                let pos = ((f64::from(at) + 0.5) * step - 0.5).clamp(0.0, f64::from(source - 1));
+                let first = pos.floor() as u32;
+                let frac = (pos - f64::from(first)) as f32;
+                if frac == 0.0 || first + 1 >= source {
+                    weights.push(1.0);
+                    spans.push(((from + first) as usize, start..start + 1));
+                } else {
+                    weights.extend([1.0 - frac, frac]);
+                    spans.push(((from + first) as usize, start..start + 2));
+                }
                 continue;
             }
             let (left, right) = (f64::from(at) * step, f64::from(at + 1) * step);
@@ -101,5 +113,26 @@ impl Spans {
     fn of(&self, at: usize) -> (usize, &[f32]) {
         let (first, ref range) = self.spans[at];
         (first, &self.weights[range.clone()])
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::scale_rgba;
+
+    #[test]
+    fn upscaling_interpolates_bilinearly_without_darkening_transparent_edges() {
+        // Two pixels side by side: opaque white and transparent black.
+        let src = [255, 255, 255, 255, 0, 0, 0, 0];
+        let out = scale_rgba(&src, 2, (0, 0, 2, 1), (4, 1));
+        assert_eq!(
+            out,
+            [
+                255, 255, 255, 255, // x=0: center of white pixel
+                255, 255, 255, 191, // x=1: 75% alpha, still pure white (no dark halo)
+                255, 255, 255, 64, //  x=2: 25% alpha, still pure white
+                0, 0, 0, 0, //         x=3: center of transparent pixel
+            ]
+        );
     }
 }

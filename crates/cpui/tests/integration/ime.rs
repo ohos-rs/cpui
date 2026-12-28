@@ -185,3 +185,102 @@ fn moving_focus_away_turns_the_input_method_off() {
     harness.type_text("a");
     assert_eq!(harness.app.note, "");
 }
+
+// --- #463 ---
+
+#[derive(Default)]
+struct Scrolled {
+    value: String,
+    scroll: f32,
+}
+
+impl App for Scrolled {
+    fn ui(&mut self, ui: &mut Ui<'_>) {
+        // A viewport 60 logical pixels tall over content that is far taller, so an offset can
+        // move the input out of view.
+        let result = ui.scroll().w(380.0).h(60.0).children_with_response(|ui| {
+            ui.field("Name").children(|ui| {
+                ui.text_input(&mut self.value);
+            });
+            ui.row().h(400.0).children(|_| {});
+        });
+        if self.scroll != 0.0 {
+            ui.set_scroll_offset(&result.1, self.scroll);
+        }
+    }
+}
+
+#[test]
+fn ime_area_is_none_when_caret_scrolls_out_of_view() {
+    let mut harness = window(Scrolled::default());
+    // Focus the input while it is visible.
+    harness.click(Role::TextInput, "Name");
+    let out = harness.frame();
+    assert!(out.ime, "IME enabled once focused");
+    assert!(
+        out.ime_area.is_some(),
+        "caret in view before scrolling: {:?}",
+        out.ime_area
+    );
+
+    // app.scroll is read inside ui(), so: frame N reads scroll=300 and calls
+    // set_scroll_offset (queued); frame N+1 layout applies the offset (nodes move);
+    // frame N+1's after_layout computes ime_area with the new positions.
+    harness.app.scroll = 300.0;
+    harness.frame(); // set_scroll_offset is called; offset queued
+    harness.frame(); // layout applies the queued offset; caret rect updated
+    let out = harness.frame(); // ime_area reflects the new caret position
+    assert!(out.ime, "IME stays enabled even when scrolled out of view");
+    assert!(
+        out.ime_area.is_none(),
+        "ime_area must be None when the caret is clipped out: {:?}",
+        out.ime_area
+    );
+}
+
+// --- #462 ---
+
+#[derive(Default)]
+struct Compose {
+    value: String,
+}
+
+impl App for Compose {
+    fn ui(&mut self, ui: &mut Ui<'_>) {
+        ui.field("Name").children(|ui| {
+            ui.text_input(&mut self.value);
+        });
+    }
+}
+
+#[test]
+fn clicking_same_input_while_composing_clears_preedit() {
+    let mut harness = window(Compose::default());
+    harness.click(Role::TextInput, "Name");
+    harness.compose("ni");
+    assert!(!harness.frame().ime_area.is_none(), "IME active");
+    // Click again inside the same input while preedit is active.
+    harness.click(Role::TextInput, "Name");
+    harness.frame();
+    assert_eq!(
+        harness.ctx.input.preedit.as_str(),
+        "",
+        "preedit must be empty after clicking inside the composing input"
+    );
+}
+
+#[test]
+fn undo_does_not_run_while_preedit_is_active() {
+    let mut harness = window(Compose::default());
+    harness.click(Role::TextInput, "Name");
+    harness.type_text("hello");
+    assert_eq!(harness.app.value, "hello");
+    harness.compose("ni");
+    // Undo while composing: must not undo committed text.
+    harness.ctx.input.push_key(Key::Undo);
+    harness.frame();
+    assert_eq!(
+        harness.app.value, "hello",
+        "Undo must be suppressed while preedit is active"
+    );
+}

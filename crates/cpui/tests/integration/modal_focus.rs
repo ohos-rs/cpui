@@ -171,7 +171,9 @@ impl App for Nested {
                     ui.open_dialog("b");
                 }
                 ui.dialog("b").title("DB").children(|ui| {
-                    if ui.button("CloseB").clicked() {
+                    let close = ui.button("CloseB").response();
+                    ui.focus_on_open(&close);
+                    if close.clicked() {
                         ui.close_dialog("b");
                     }
                 });
@@ -187,6 +189,7 @@ fn nested_dialogs_return_focus() {
     harness.frame();
     harness.click(Role::Button, "OpenB");
     harness.frame();
+    assert_eq!(harness.focused(), Some(harness.get(Role::Button, "CloseB")));
     harness.click(Role::Button, "CloseB");
     harness.frame();
     assert_eq!(harness.focused(), Some(harness.get(Role::Button, "OpenB")));
@@ -226,4 +229,87 @@ fn a_background_autofocus_request_waits_for_the_modal_to_close() {
     harness.key(Key::Escape);
     harness.frame();
     assert_eq!(harness.focused(), Some(harness.only(Role::TextInput)));
+}
+
+#[test]
+fn a_dialog_nominates_focus_once_per_opening() {
+    #[derive(Default)]
+    struct Entry {
+        disabled: bool,
+        outside: bool,
+        explicit: Option<bool>,
+        viewport: Option<cpui::Rect>,
+        keep_open: bool,
+        reopen: bool,
+    }
+    impl App for Entry {
+        fn ui(&mut self, ui: &mut Ui<'_>) {
+            let trigger = ui.button("Open").response();
+            if trigger.clicked() || self.keep_open {
+                ui.open_dialog("entry");
+            }
+            if std::mem::take(&mut self.reopen) {
+                ui.close_dialog("entry");
+                ui.open_dialog("entry");
+            }
+            ui.dialog("entry").title("Entry").children_with_viewport(|ui, _| {
+                let next = ui.button("Continue").response();
+                let (_, area) = ui.scroll().h(70).w_fill().children_with_response(|ui| {
+                    ui.column().h(220).children(|_| {});
+                    let back = ui.button("Back").disabled(self.disabled).response();
+                    ui.focus_on_open(if self.outside { &trigger } else { &back });
+                });
+                if trigger.clicked() {
+                    ui.set_scroll_offset(&area, 0);
+                }
+                self.viewport = ui.scroll_viewport(&area);
+                if let Some(valid) = self.explicit.take() {
+                    let disabled = ui.button("Disabled").disabled(true).response();
+                    ui.focus(if valid { &next } else { &disabled });
+                }
+            });
+        }
+    }
+
+    let app = Entry {
+        explicit: Some(false),
+        ..Entry::default()
+    };
+    let mut h = sized(app, 480.0, 220.0);
+    let focused = |h: &Harness<Entry>, name| {
+        assert_eq!(h.focused(), Some(h.get(Role::Button, name)));
+    };
+    h.click(Role::Button, "Open");
+    focused(&h, "Back");
+    h.app.keep_open = true;
+    let back = h.get(Role::Button, "Back").rect();
+    let viewport = h.app.viewport.unwrap();
+    assert_eq!(back.intersect(viewport), back, "entry target visible");
+    h.key(Key::Tab);
+    h.frame();
+    focused(&h, "Continue");
+    h.app.keep_open = false;
+    h.app.reopen = true;
+    h.frame();
+    focused(&h, "Back");
+    h.key(Key::Escape);
+    focused(&h, "Open");
+
+    h.app.explicit = Some(true);
+    h.click(Role::Button, "Open");
+    focused(&h, "Continue");
+    h.key(Key::Escape);
+
+    for outside in [false, true] {
+        h.app.outside = outside;
+        h.app.disabled = !outside;
+        h.click(Role::Button, "Open");
+        assert!(h.focused().is_none());
+        if !outside {
+            h.app.disabled = false;
+            h.frame();
+            assert!(h.focused().is_none(), "no retry after enabling");
+        }
+        h.key(Key::Escape);
+    }
 }

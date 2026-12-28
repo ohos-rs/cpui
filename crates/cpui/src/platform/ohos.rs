@@ -8,6 +8,9 @@ use winit::window::Window;
 
 static CLIPBOARD: Mutex<Option<String>> = Mutex::new(None);
 
+mod file_dialog;
+pub(crate) use file_dialog::show_file_dialog;
+
 pub(crate) fn clipboard_text() -> Option<String> {
     CLIPBOARD.lock().unwrap_or_else(|e| e.into_inner()).clone()
 }

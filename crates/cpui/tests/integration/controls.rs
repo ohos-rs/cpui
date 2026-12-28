@@ -352,7 +352,8 @@ impl App for Locked {
                 ui.slider(&mut self.volume, 0.0..=10.0);
                 ui.select(&mut self.fruit, &[(0, "苹果"), (1, "香蕉")]);
                 ui.number_input(&mut self.amount, 0.0..=10.0);
-                self.clicks += u32::from(ui.button("提交").clicked());
+                let submit = ui.button("提交").focusable_when_disabled(true);
+                self.clicks += u32::from(submit.clicked());
             });
             ui.checkbox(&mut self.alone, "单独停用").disabled(true);
         });
@@ -387,6 +388,7 @@ fn a_disabled_scope_ignores_pointer_and_keyboard() {
     }
     for _ in 0..4 {
         harness.key(Key::Tab);
+        assert!(harness.focused().is_none());
         harness.ctx.input.keys.push(Key::Space);
         harness.type_text("x");
     }

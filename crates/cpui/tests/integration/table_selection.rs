@@ -5,7 +5,7 @@ use crate::common::window;
 use std::collections::BTreeSet;
 
 use cpui::accesskit::Role;
-use cpui::{Align, App, Key, ScrollMetrics, TableColumn, Ui};
+use cpui::{Align, App, DragOut, Key, ScrollMetrics, TableColumn, Ui};
 use cpui_test::Harness;
 
 #[derive(Default)]
@@ -17,6 +17,8 @@ struct Page {
     shrunk: bool,
     /// Leaves the last chosen row to the table.
     unbound: bool,
+    /// Makes every row a source of files that are not made until a program takes them.
+    drag_out: bool,
 }
 
 impl App for Page {
@@ -29,8 +31,17 @@ impl App for Page {
         } else {
             table.selected(&mut self.last)
         };
+        let drag_out = self.drag_out;
         let result = table.show(|row, i| {
-            row.text(format_args!("第 {i} 行"));
+            let response = row.response();
+            row.cell(|ui| {
+                ui.text(format_args!("第 {i} 行"));
+                if drag_out {
+                    ui.drag_out(&response, || {
+                        DragOut::files_later(1, || panic!("not asked for"))
+                    });
+                }
+            });
         });
         self.changes += u32::from(result.changed());
     }
@@ -68,6 +79,28 @@ fn clicks_select_one_row_toggle_with_command_and_extend_with_shift() {
     let rows = harness.all(Role::Row);
     let selected: Vec<_> = rows.iter().map(|row| row.node.is_selected()).collect();
     assert_eq!(selected[..2], [Some(true), Some(false)]);
+}
+
+#[test]
+fn a_row_is_a_drag_out_source_and_the_table_keeps_its_clicks() {
+    let mut harness = window(Page {
+        drag_out: true,
+        ..Page::default()
+    });
+    click(&mut harness, 1, false, false);
+    click(&mut harness, 4, true, false);
+    assert_eq!(picked(&harness), [1, 4]);
+
+    // Past the threshold the row's drag goes to the system, and its release is no click.
+    let at = harness.all(Role::Row)[2].center();
+    harness.press_at(at);
+    let out = harness.move_to((at.0 + 12.0, at.1));
+    assert_eq!(
+        out.drag_out.map(|out| out.label()).as_deref(),
+        Some("1 file")
+    );
+    harness.release();
+    assert_eq!(picked(&harness), [1, 4], "the drag did not select the row");
 }
 
 #[test]

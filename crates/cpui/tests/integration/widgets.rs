@@ -320,3 +320,45 @@ fn closable_tabs_scroll_to_the_selection_and_close() {
     harness.click_at((before.x1 as f32 - 14.0, before.y0 as f32 + 12.0));
     assert_eq!((harness.app.asked, harness.app.file), (Some(6), 7));
 }
+
+/// A selected tab stays in view when a rename or a close changes the tabs around it.
+#[test]
+fn tabs_keep_the_selection_in_view_when_tabs_change() {
+    struct Files {
+        tabs: Vec<(u8, String)>,
+        selected: u8,
+    }
+
+    impl App for Files {
+        fn ui(&mut self, ui: &mut Ui<'_>) {
+            ui.tabs(&mut self.selected, &self.tabs).closable(&mut None);
+        }
+    }
+
+    let files = |next: &str| Files {
+        tabs: [(1, "A"), (2, "B"), (3, "C"), (4, "D"), (5, next), (6, "F")]
+            .into_iter()
+            .map(|(n, name)| (n, name.to_owned()))
+            .collect(),
+        selected: 4,
+    };
+    let visible = |harness: &Harness<Files>, name: &str| {
+        harness.get(Role::Tab, name).node.bounds().unwrap().x1 <= 240.0
+    };
+
+    let mut harness = sized(files("E"), 240.0, 100.0);
+    harness.settle();
+    assert!(visible(&harness, "D"));
+    harness.app.tabs[0].1 = "a considerably longer file name".into();
+    harness.settle();
+    assert!(visible(&harness, "D"));
+
+    let name = "A longer file name";
+    let mut harness = sized(files(name), 240.0, 100.0);
+    harness.settle();
+    assert!(visible(&harness, "D"));
+    harness.app.tabs.remove(3);
+    harness.app.selected = 5;
+    harness.settle();
+    assert!(visible(&harness, name));
+}

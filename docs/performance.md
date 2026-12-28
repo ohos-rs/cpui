@@ -54,8 +54,8 @@ CPUI window adds about 9 MB:
 - The rest is heap, of which CPUI allocates about 0.7 MB, including 0.3 MB of glyph cache.
 
 Presentation buffers are returned to the system while the window is idle, unfocused or covered.
-While the pointer moves over the window, the window is redrawn continuously and holds two more
-buffers; the peak is about 43 MB.
+While the pointer moves over the window and each move redraws it, as over a canvas or custom area
+that tracks the pointer, the window holds two more buffers; the peak is about 43 MB.
 
 ## Compared with other frameworks
 
@@ -165,3 +165,8 @@ with `cpui-test`.
 
 Set `CPUI_TRACE=1` to write window events and every frame to standard error. An idle window
 writes nothing.
+
+While debugging, `ui.profile_frames(true)` times each frame as it routes input, builds and lays
+out the interface and paints it. `ui.frame_times()` hands back the last 120 frames, and
+`ui.frame_trace()` writes them as JSON for a profiler. Nothing is timed and no clock is read
+unless asked; while it is on, a frame costs a few clock reads.

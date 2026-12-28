@@ -12,6 +12,8 @@ mod soft;
 mod wayland;
 #[cfg(target_arch = "wasm32")]
 mod web;
+#[cfg(all(target_os = "linux", not(target_env = "ohos")))]
+mod x11;
 
 #[cfg(target_os = "android")]
 pub(crate) use android::Presenter;

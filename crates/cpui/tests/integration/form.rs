@@ -93,6 +93,9 @@ fn a_field_names_a_disabled_control_and_a_group_as_a_whole() {
                 ui.text_input(&mut name).disabled(true);
                 ui.button("Browse");
             });
+            ui.field("Speech playback").children(|ui| {
+                ui.button("Stop").disabled(true).focusable_when_disabled(true);
+            });
             ui.field("Zoom").children(|ui| {
                 ui.segmented(&mut zoom).children(|group| {
                     group.item(100, "100%");
@@ -100,7 +103,14 @@ fn a_field_names_a_disabled_control_and_a_group_as_a_whole() {
             });
         }
     }
-    let harness = crate::common::window(Locked);
+    let mut harness = crate::common::window(Locked);
     harness.get(Role::TextInput, "Name");
     harness.get(Role::RadioGroup, "Zoom");
+    let stop = harness.get(Role::Button, "Stop");
+    // Click the field label above the button, then show the same target is in the Tab order.
+    harness.click_at((8.0, stop.rect().y - 8.0));
+    assert!(harness.focused().is_none());
+    harness.key(cpui::Key::Tab); // Browse
+    harness.key(cpui::Key::Tab); // Stop
+    assert_eq!(harness.focused().unwrap().id, stop.id);
 }

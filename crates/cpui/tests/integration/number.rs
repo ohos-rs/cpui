@@ -154,3 +154,20 @@ fn a_field_in_a_row_sized_to_its_content_fits_its_values() {
         "{narrow} {wide} {button}"
     );
 }
+
+#[test]
+fn a_number_input_without_steppers_keeps_typing_and_arrow_stepping() {
+    struct Compact(u32);
+    impl App for Compact {
+        fn ui(&mut self, ui: &mut Ui<'_>) {
+            ui.number_input(&mut self.0, 0..=10).no_steppers();
+        }
+    }
+    let mut harness = window(Compact(4));
+    assert!(harness.all(Role::Button).is_empty());
+    harness.click_at(harness.only(Role::SpinButton).center());
+    harness.key(Key::Up);
+    assert_eq!(harness.app.0, 5);
+    harness.key(Key::Down);
+    assert_eq!(harness.app.0, 4);
+}

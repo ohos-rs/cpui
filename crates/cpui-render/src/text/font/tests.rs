@@ -489,12 +489,96 @@ fn emoji_use_the_color_font_before_symbol_fonts() {
     }
 }
 
+/// A generated font as a configured one. Leaked: built-in fonts live as long as the program.
+fn generated(bytes: Vec<u8>) -> FontSpec {
+    FontSpec::Bytes(bytes.leak())
+}
+
+/// The file of the configured color emoji font; `None` when no configured font is one.
+fn configured_emoji(fonts: &mut Fonts) -> Option<FontFile> {
+    let slot = fonts.configured_emoji?;
+    fonts.ensure_loaded(slot);
+    match &fonts.slots[usize::from(slot)] {
+        Slot::Ready(loaded) => loaded.origin.as_ref().map(|(file, _)| file.clone()),
+        _ => None,
+    }
+}
+
+/// Wherever it is configured, a color emoji font draws the emoji it has in every kind, ahead of
+/// the platform's emoji font, and leaves the rest to the fonts that drew them before.
+#[test]
+fn a_configured_color_emoji_font_draws_its_emoji_in_every_kind() {
+    use crate::text::test_font::emoji_font;
+
+    let font = generated(emoji_font("CpuiEmoji", &['a', '⭐', '😀'], true));
+    let file = font.resolve().unwrap();
+    let (own, none): (&[FontSpec], &[FontSpec]) = (&[font], &[]);
+    for (ui, mono, stack) in [(own, none, none), (none, own, none), (none, none, own)] {
+        let mut fonts = fonts_with(mono, ui, stack, (400, 500, 600));
+        assert_eq!(configured_emoji(&mut fonts), Some(file.clone()));
+        let slot = fonts.configured_emoji.unwrap();
+        assert!(fonts.is_emoji_slot(slot) && fonts.is_emoji_slot(fonts.emoji));
+        assert_eq!(fonts.emoji_face("😀").map(|(found, _)| found), Some(slot));
+        for kind in [FontKind::Ui, FontKind::Mono, STACK] {
+            for c in ['⭐', '😀'] {
+                assert_eq!(fonts.resolve(kind, false, c).0, slot, "{c} in {kind:?}");
+                // Color emoji have no weight.
+                assert_eq!(fonts.resolve_weighted(kind, 3, false, c).0, slot, "{c}");
+            }
+            // An emoji it lacks, and text, come from the fonts that have them.
+            for c in ['✅', 'a'] {
+                assert_ne!(fonts.resolve(kind, false, c).0, slot, "{c} in {kind:?}");
+            }
+        }
+        assert_ne!(fonts.emoji_face("✅").map(|(found, _)| found), Some(slot));
+    }
+}
+
+/// The first color emoji font is taken, reading the interface fonts, the monospaced ones, then
+/// the stacks; one of flags alone counts.
+#[test]
+fn the_first_configured_color_emoji_font_is_taken() {
+    use crate::text::test_font::emoji_font;
+
+    let text = generated(emoji_font("CpuiText", &['a', '😀'], false));
+    let flags = generated(emoji_font("CpuiFlags", &['\u{1f1e8}', '\u{1f1e6}'], true));
+    let emoji = generated(emoji_font("CpuiLater", &['😀'], true));
+    let file = flags.resolve().unwrap();
+    let mut fonts = fonts_with(&[flags], &[text], &[emoji], (400, 400, 400));
+    assert_eq!(configured_emoji(&mut fonts), Some(file));
+    let slot = fonts.configured_emoji.unwrap();
+    assert_eq!(fonts.resolve(FontKind::Ui, false, '\u{1f1e8}').0, slot);
+    // What the flags font lacks is not looked for in a later color font.
+    assert_ne!(fonts.resolve(FontKind::Ui, false, '😀').0, slot);
+}
+
+/// A text font is no emoji font, whether it has a glyph for an emoji or color glyphs for text.
+#[test]
+fn configured_text_fonts_are_not_emoji_fonts() {
+    use crate::text::test_font::emoji_font;
+
+    assert_eq!(defaults().configured_emoji, None);
+    let missing = [FontSpec::Path("/nonexistent/font.ttf".into())];
+    let fonts = fonts_with(&missing, &missing, &missing, (400, 400, 400));
+    assert_eq!(fonts.configured_emoji, None);
+    let plain = generated(emoji_font("CpuiPlain", &['a', '😀'], false));
+    let colored = generated(emoji_font("CpuiColored", &['a', '⭐'], true));
+    let mut fonts = fonts_with(&[plain], &[colored], &[], (400, 400, 400));
+    assert_eq!(configured_emoji(&mut fonts), None);
+    let slot = fonts.configured_emoji.unwrap();
+    for c in ['⭐', '😀'] {
+        assert_ne!(fonts.resolve(FontKind::Ui, false, c).0, slot, "{c}");
+    }
+    let platform = fonts.emoji;
+    assert!(fonts.emoji_face("😀").is_none_or(|(found, _)| found == platform));
+}
+
 #[test]
 fn a_family_uses_the_ui_font_when_none_of_its_own_opens() {
     // As monospaced and math text do on a system without such fonts.
     let mut fonts = defaults();
     let missing = FontFile::first("/nonexistent/font.ttf");
-    fonts.add_family(&[missing], &(Vec::new(), Vec::new()), 0, true);
+    fonts.add_family(&[missing], &(Vec::new(), Vec::new()), 0, true, &[]);
     let kind = FontKind::Custom((fonts.families.len() - 1 - FIRST_STACK) as u8);
     assert_eq!(fonts.resolve(kind, false, 'a').0, UI);
     // Italic takes the interface font's own italic where it has one.
@@ -746,4 +830,21 @@ fn thai_marks_are_placed_by_the_font() {
     // Composed or substituted: not the glyphs each character maps to.
     assert_ne!(shaped, plain);
     assert_eq!(line.clusters.len(), 1);
+}
+
+#[test]
+fn a_font_already_open_serves_a_character_before_the_system_is_asked() {
+    let mut fonts = defaults();
+    // The interface font stands in for a fallback the system opened for an earlier character.
+    let (file, shift, slot) = fonts.placed[0].clone();
+    fonts.system.push((file, shift, slot));
+    let glyph = fonts.face(slot).expect("opened").glyph('A');
+    assert_ne!(glyph, 0);
+    let asked = SYSTEM_LOOKUPS.with(std::cell::Cell::get);
+    assert_eq!(fonts.system_font_for(shift, 'A'), Some((slot, glyph)));
+    assert_eq!(
+        SYSTEM_LOOKUPS.with(std::cell::Cell::get),
+        asked,
+        "no lookup for a face already open"
+    );
 }

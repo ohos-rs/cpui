@@ -38,8 +38,8 @@ that waits in the tray for a key or a click.
 
 ```toml
 [dependencies]
-cpui = "0.3.0"
-cpui-desktop = "0.3.0"
+cpui = "0.4.3"
+cpui-desktop = "0.4.3"
 ```
 
 ## 2. One instance
@@ -69,7 +69,7 @@ impl App for Notes {
         for activation in self.instance.activations() {
             let paths = activation.args().iter().map(|arg| arg.to_string_lossy());
             self.opened.extend(paths.map(String::from));
-            app.focus_window(Window::MAIN);
+            app.focus_window_with_token(Window::MAIN, activation.activation_token());
         }
     }
 }
@@ -123,7 +123,7 @@ program's own name, and the directory it was started in. The instance reads them
   kept. Without it, nothing wakes `update` when a launch arrives, and it is read only when
   something else runs it.
 - `instance.activations()` returns the launches since the last call, oldest first, each as an
-  `Activation` with `args()` and `cwd()`. Those that arrived before the first `wake_with` are
+  `Activation` with `args()`, `cwd()` and `activation_token()`. Those that arrived before the first `wake_with` are
   returned too.
 - A path among the arguments is relative to `cwd()`: join them before opening, as
   `activation.cwd().join(arg)`, which leaves an absolute path as it is.
@@ -132,10 +132,14 @@ program's own name, and the directory it was started in. The instance reads them
 An application that takes options as well as files can hand over only the files, with
 `SingleInstance::acquire_with(name, files)` in place of `acquire(name)`.
 
-Bringing the window forward is the application's: call `app.focus_window(Window::MAIN)` as above,
-which also shows a window the application hid, as one in the tray. On Windows, the launch lets
-the instance come to the front, which the system otherwise refuses to a process that has not had
-the user's last input.
+Bringing the window forward is the application's: call
+`app.focus_window_with_token(Window::MAIN, activation.activation_token())` as above, which also
+shows a window the application hid, as one in the tray. On Windows, the launch lets the instance
+come to the front, which the system otherwise refuses to a process that has not had the user's
+last input. On Wayland, `activation_token()` is the token the desktop gave the launch in
+`XDG_ACTIVATION_TOKEN`, or else `DESKTOP_STARTUP_ID`, as the user's own action: with it the
+compositor raises the window, and without it, as for a launch from a script, the window only asks
+for attention.
 
 ## 4. When the instance cannot be told
 
@@ -340,6 +344,11 @@ its Dock menu.
 
 ### Windows
 
+The pipe has an instance for each launch that hands over at once, up to a few, so launches that
+start together do not wait for each other. A launch the instance does not answer within a few
+seconds, as one that hangs, gets `Error::Unreachable`, and closing the instance never waits for
+a launch.
+
 The pipe's name includes the user's name, and the pipe refuses other machines. It has the
 system's default access, which lets other users read it but not write to it; administrators and
 the system itself can write to it.
@@ -371,7 +380,11 @@ Either is refused if it is not the user's, or if others can enter it. A lock fil
 after the process ends; it is empty, and the next launch uses it again.
 
 On Wayland a window takes focus only from the user's own action, so `app.focus_window` there asks
-for attention, as a flash in the task bar, and does not bring the window forward.
+for attention, as a flash in the task bar, and does not bring the window forward. With the token
+of that action, which a launch the user made carries as `Activation::activation_token`,
+`app.focus_window_with_token` gives it to the compositor through `xdg_activation_v1`, which raises
+the window if it accepts the token. A compositor without the protocol, and a token that is old or
+used already, leave the window asking for attention.
 
 Shortcuts are grabbed from the X server on X11, so they work on a desktop that runs it, and
 through the portal on Wayland, as above, where they work only if the desktop's portal has global

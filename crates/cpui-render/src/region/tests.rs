@@ -45,3 +45,23 @@ fn contained_rects_do_not_take_a_slot() {
     region.add(r(0, 0, 0, 5));
     assert_eq!(region.iter().count(), 1);
 }
+
+#[test]
+fn rects_sharing_a_whole_edge_merge_into_one() {
+    let mut region = Region::EMPTY;
+    region.add(r(0, 0, 10, 4));
+    region.add(r(0, 4, 10, 4));
+    region.add(r(0, 8, 10, 4));
+    assert_eq!(
+        region.iter().copied().collect::<Vec<_>>(),
+        vec![r(0, 0, 10, 12)]
+    );
+}
+
+#[test]
+fn rects_sharing_only_part_of_an_edge_stay_apart() {
+    let mut region = Region::EMPTY;
+    region.add(r(0, 0, 10, 10));
+    region.add(r(0, 10, 4, 10));
+    assert_eq!(region.iter().count(), 2);
+}

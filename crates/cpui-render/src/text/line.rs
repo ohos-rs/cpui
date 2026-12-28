@@ -19,6 +19,7 @@ use crate::text::emoji as sequence;
 use crate::FontKind;
 use crate::cache::{FastMap, FxHasher, Generations};
 use crate::text::FontStyle;
+use crate::text::feature::FontFeature;
 use crate::text::font::Face;
 use crate::text::glyphs::GlyphCache;
 use crate::text::glyphs::widening;
@@ -182,20 +183,21 @@ pub(crate) struct ShapedLine {
     pub(crate) glyphs: Vec<LineGlyph>,
     /// Left to right.
     pub(crate) clusters: Vec<LineCluster>,
+    /// Indices of `clusters` in the order of their characters, as cuts find them by byte.
+    logical: Vec<u32>,
     /// Whether any cluster lies in a right-to-left run.
     pub(crate) rtl: bool,
 }
 
-/// The clusters of a left-to-right line that start in a byte range, as [`ShapedLine::cut`]
-/// gives them.
+/// The clusters of a line that start in a byte range, as [`ShapedLine::cut`] gives them.
 pub(crate) struct Cut {
-    /// Indices in [`ShapedLine::clusters`].
+    /// Indices in [`ShapedLine::clusters`], left to right.
     pub(crate) clusters: Range<usize>,
-    /// Indices in [`ShapedLine::glyphs`].
+    /// Indices in [`ShapedLine::glyphs`], left to right.
     pub(crate) glyphs: Range<usize>,
-    /// Where the first is placed, from the line start.
+    /// Where the first is placed, from the line start: its left edge.
     pub(crate) start: f32,
-    /// Where the cluster after them is placed, or the line's width.
+    /// Where the cluster after them is placed, or the line's width: their right edge.
     pub(crate) end: f32,
 }
 
@@ -211,7 +213,7 @@ const LINE_HARD_LIMIT: usize = 4 * LINE_ENTRIES;
 /// Kind, style, quarter-pixel size and forced direction (`None`: from content).
 type LineParams = (FontKind, FontStyle, u32, Option<Direction>);
 
-type Generation = FastMap<Box<str>, Vec<(LineParams, Rc<ShapedLine>)>>;
+type Generation = FastMap<Box<str>, Vec<(LineParams, Option<u64>, Rc<ShapedLine>)>>;
 
 /// Two-generation cache, rotated per frame like the glyph cache; reused old lines move back.
 #[derive(Default)]
@@ -307,13 +309,29 @@ impl ShapedLine {
         self.width += shift;
     }
 
-    /// Returns the clusters starting in byte `range` of a line without right-to-left runs, so
-    /// that the cuts of adjacent ranges meet. A cluster split by the range start, such as a
-    /// ligature, belongs to the range before.
+    /// Returns the clusters starting in byte `range` of the line, so that the cuts of adjacent
+    /// ranges meet. A cluster split by the range start, such as a ligature, belongs to the range
+    /// before.
     pub(crate) fn cut(&self, range: Range<usize>) -> Cut {
-        debug_assert!(!self.rtl);
-        let index = |at: usize| self.clusters.partition_point(|c| (c.range.start as usize) < at);
-        let (first, end) = (index(range.start), index(range.end));
+        // A cluster belongs to the range holding its first character. `logical` finds those by
+        // byte; their clusters are an unbroken stretch of the line, so its ends are where the
+        // first and the last of them lie.
+        let starts = |i: u32| self.clusters[i as usize].range.start as usize;
+        let from = self.logical.partition_point(|&i| starts(i) < range.start);
+        let to = self.logical.partition_point(|&i| starts(i) < range.end);
+        let (first, end) = match self.logical.get(from..to) {
+            Some([]) | None => {
+                // Nothing starts in the range: it lies where the next cluster does.
+                let at = self.logical.get(from).map_or(self.clusters.len(), |&i| i as usize);
+                (at, at)
+            }
+            Some(pick) => {
+                // Visual indices of the range's clusters, which are one stretch of the line.
+                let low = pick.iter().copied().min().unwrap_or(0) as usize;
+                let high = pick.iter().copied().max().unwrap_or(0) as usize + 1;
+                (low, high)
+            }
+        };
         let glyph = |i: usize| self.clusters.get(i).map_or(self.glyphs.len(), |c| c.glyph as usize);
         let pen = |i: usize| self.clusters.get(i).map_or(self.width, |c| c.pen);
         Cut {
@@ -460,9 +478,10 @@ impl WordCache {
         shaper: &mut Shaper,
         face: &Face,
         settings: Settings,
+        extra: &[FontFeature],
         text: &str,
     ) -> Rc<RawShape> {
-        let mut shape = || shape_clusters(shaper, face, settings, 0.0, text);
+        let mut shape = || shape_clusters(shaper, face, settings, extra, 0.0, text);
         if text.len() > MAX_CACHED_WORD_BYTES {
             return Rc::new(shape());
         }
@@ -498,6 +517,7 @@ fn shape_clusters(
     shaper: &mut Shaper,
     face: &Face,
     settings: Settings,
+    extra: &[FontFeature],
     size: f32,
     text: &str,
 ) -> RawShape {
@@ -510,6 +530,7 @@ fn shape_clusters(
     shaper.shape(
         &face.at(settings.optical),
         settings,
+        extra,
         text,
         scale,
         |source, glyphs| {
@@ -615,20 +636,67 @@ impl GlyphCache {
 
     pub(crate) fn line_in(
         &mut self,
-        (kind, style, size): (FontKind, FontStyle, f32),
+        face: (FontKind, FontStyle, f32),
         text: &str,
         (context, start): (&str, usize),
         dir: Option<Direction>,
     ) -> Rc<ShapedLine> {
+        self.line_cached(face, text, (context, start), dir, None, None)
+    }
+
+    /// Returns byte `range` of `text` shaped as a line of its own, in direction `dir` and with
+    /// the directions its neighbours in `text` give its letters; `None` lays it out per character.
+    ///
+    /// A row of a wrapped paragraph is drawn this way: it is a line of its own, so its rows come
+    /// one after another, yet its letters keep the order the whole paragraph resolves them to.
+    pub(crate) fn line_row(
+        &mut self,
+        face: (FontKind, FontStyle, f32),
+        text: &str,
+        range: Range<usize>,
+        dir: Direction,
+    ) -> Option<Rc<ShapedLine>> {
+        let (_, style, _) = face;
+        // A row that is the whole paragraph is the line itself, which resolves its own levels.
+        if range.start == 0 && range.end == text.len()
+            || !needs_line(text, style, dir)
+            || !needs_levels(&text[range.clone()], dir)
+        {
+            return None;
+        }
+        let mut levels = std::mem::take(&mut self.row_levels);
+        self.bidi.row(text, dir, range.clone(), &mut levels);
+        let digest = digest(&levels);
+        let line = self.line_cached(
+            face,
+            &text[range.clone()],
+            (text, range.start),
+            Some(dir),
+            Some(digest),
+            Some(&levels),
+        );
+        self.row_levels = levels;
+        Some(line)
+    }
+
+    fn line_cached(
+        &mut self,
+        (kind, style, size): (FontKind, FontStyle, f32),
+        text: &str,
+        (context, start): (&str, usize),
+        dir: Option<Direction>,
+        digest: Option<u64>,
+        levels: Option<&[Level]>,
+    ) -> Rc<ShapedLine> {
         let (quarters, size) = crate::text::quantize(size);
         let params = (kind, style, quarters, dir);
-        if let Some(found) = self.cached_line(0, params, text, (context, start)) {
+        if let Some(found) = self.cached_line(0, params, digest, text, (context, start)) {
             return found;
         }
         if self.lines.count >= LINE_HARD_LIMIT {
             self.lines.rotate();
         }
-        let line = match self.cached_line(1, params, text, (context, start)) {
+        let line = match self.cached_line(1, params, digest, text, (context, start)) {
             Some(kept) => {
                 // Moved with its text and what else was shaped from it, without an allocation.
                 let [new, old] = &mut self.lines.generations;
@@ -641,10 +709,12 @@ impl GlyphCache {
                 }
                 kept
             }
-            None => Rc::new(self.shape_line((kind, style, size), text, (context, start), dir)),
+            None => {
+                Rc::new(self.shape_line((kind, style, size), text, (context, start), dir, levels))
+            }
         };
         let entry = self.lines.generations[0].entry(text.into()).or_default();
-        entry.push((params, line.clone()));
+        entry.push((params, digest, line.clone()));
         self.lines.count += 1;
         line
     }
@@ -655,6 +725,7 @@ impl GlyphCache {
         &mut self,
         generation: usize,
         params: LineParams,
+        digest: Option<u64>,
         text: &str,
         (context, start): (&str, usize),
     ) -> Option<Rc<ShapedLine>> {
@@ -662,9 +733,10 @@ impl GlyphCache {
         let mut index = 0;
         loop {
             let line = {
-                let (found, line) = self.lines.generations[generation].get(text)?.get(index)?;
+                let (found, kept, line) =
+                    self.lines.generations[generation].get(text)?.get(index)?;
                 index += 1;
-                if *found != params {
+                if *found != params || *kept != digest {
                     continue;
                 }
                 line.clone()
@@ -692,6 +764,7 @@ impl GlyphCache {
         text: &str,
         (context, start): (&str, usize),
         dir: Option<Direction>,
+        levels: Option<&[Level]>,
     ) -> ShapedLine {
         let digit = match text.contains('\t') {
             true => self.lookup_styled(kind, style, size, '0').advance,
@@ -708,7 +781,9 @@ impl GlyphCache {
             decisions: Vec::new(),
             line: ShapedLine::default(),
         };
-        if dir != Some(Direction::Rtl) && text.bytes().all(|b| (b' '..=b'~').contains(&b)) {
+        let plain = levels.is_none_or(|levels| levels.iter().all(Level::is_ltr));
+        if dir != Some(Direction::Rtl) && plain && text.bytes().all(|b| (b' '..=b'~').contains(&b))
+        {
             // Printable ASCII in an LTR paragraph has one bidi run and no emoji sequences.
             placement.line.glyphs.reserve(text.len());
             placement.line.clusters.reserve(text.len());
@@ -716,6 +791,14 @@ impl GlyphCache {
                 self.shape_piece((kind, style), &piece, false, &mut placement);
             } else {
                 self.shape_text((kind, style), 0..text.len(), false, &mut placement);
+            }
+        } else if let Some(levels) = levels {
+            // A row of a paragraph: its runs are the row's share of the paragraph's, resolved
+            // with every row of it.
+            placement.line.dir = dir.unwrap_or_default();
+            for run in visual_runs(levels) {
+                let rtl = levels[run.start].is_rtl();
+                self.shape_run((kind, style), size, text, run, rtl, &mut placement);
             }
         } else {
             let level = dir.map(|d| {
@@ -735,25 +818,7 @@ impl GlyphCache {
                 let (levels, runs) = info.visual_runs(para, para.range.clone());
                 for run in runs {
                     let rtl = levels[run.start].is_rtl();
-                    let segments = self.segments(size, text, run);
-                    for i in 0..segments.len() {
-                        match &segments[if rtl { segments.len() - 1 - i } else { i }] {
-                            Segment::Emoji(range) => {
-                                placement.pen = self.place_sequence(
-                                    size,
-                                    text,
-                                    range.clone(),
-                                    rtl,
-                                    placement.pen,
-                                    &mut placement.line,
-                                );
-                                placement.prev = None;
-                            }
-                            Segment::Text(range) => {
-                                self.shape_text((kind, style), range.clone(), rtl, &mut placement);
-                            }
-                        }
-                    }
+                    self.shape_run((kind, style), size, text, run, rtl, &mut placement);
                 }
             }
         }
@@ -768,7 +833,46 @@ impl GlyphCache {
         line.last = placement.prev;
         line.glyphs.shrink_to_fit();
         line.clusters.shrink_to_fit();
+        {
+            let ShapedLine {
+                clusters, logical, ..
+            } = &mut line;
+            logical.extend(0..clusters.len() as u32);
+            logical.sort_unstable_by_key(|&i| clusters[i as usize].range.start);
+            logical.shrink_to_fit();
+        }
         line
+    }
+
+    /// Places one run of a line, left to right or right to left.
+    fn shape_run(
+        &mut self,
+        (kind, style): (FontKind, FontStyle),
+        size: f32,
+        text: &str,
+        run: Range<usize>,
+        rtl: bool,
+        placement: &mut Placement<'_>,
+    ) {
+        let segments = self.segments(size, text, run);
+        for i in 0..segments.len() {
+            match &segments[if rtl { segments.len() - 1 - i } else { i }] {
+                Segment::Emoji(range) => {
+                    placement.pen = self.place_sequence(
+                        size,
+                        text,
+                        range.clone(),
+                        rtl,
+                        placement.pen,
+                        &mut placement.line,
+                    );
+                    placement.prev = None;
+                }
+                Segment::Text(range) => {
+                    self.shape_text((kind, style), range.clone(), rtl, placement);
+                }
+            }
+        }
     }
 
     /// Finds a single-font piece by resolving each distinct printable ASCII byte once.
@@ -1012,6 +1116,7 @@ impl GlyphCache {
             [Script::LATIN, Script::GREEK, Script::CYRILLIC].contains(script) || is_shared(*script);
         let ligatures = !(literal && (self.fonts.monospaced(kind) || style.spacing != 0));
         let size = placement.size;
+        let features = self.fonts.feature_id(kind);
         let settings = Settings {
             slot,
             optical,
@@ -1020,6 +1125,7 @@ impl GlyphCache {
             ligatures,
             tabular: style.tabular,
             kerning: true,
+            features,
         };
         let wider = size * widening(widen);
         // Complex scripts and combining marks shape with their neighbours; other letters, accented
@@ -1028,7 +1134,8 @@ impl GlyphCache {
             || unicode::is_complex(*script)
             || (!source.is_ascii() && source.chars().any(attaches))
         {
-            let fragment = shape_clusters(&mut self.shaper, face, settings, size, source);
+            let extra = self.fonts.feature_list(features);
+            let fragment = shape_clusters(&mut self.shaper, face, settings, extra, size, source);
             self.place_clusters(placement, &fragment, (range.start, slot, rtl), (1.0, wider));
         } else {
             let scale = if size == 0.0 {
@@ -1046,7 +1153,8 @@ impl GlyphCache {
                     ..settings
                 };
                 let face = self.fonts.face(slot).expect("the selected slot is loaded");
-                let fragment = self.lines.words.get(&mut self.shaper, face, settings, word);
+                let extra = self.fonts.feature_list(features);
+                let fragment = self.lines.words.get(&mut self.shaper, face, settings, extra, word);
                 let at = (range.start + at, slot, false);
                 self.place_clusters(placement, &fragment, at, (scale, wider));
             }
@@ -1175,7 +1283,7 @@ impl GlyphCache {
         self.prefix(kind, style, size, text, index)
     }
 
-    /// Returns the caret boundary using glyphs resolved in the full run.
+    /// Passes the caret boundary using glyphs resolved in the full run.
     fn prefix(
         &mut self,
         kind: FontKind,
@@ -1226,10 +1334,76 @@ impl GlyphCache {
     }
 }
 
+/// The runs of a line with the given levels, from left to right.
+///
+/// Rule L2 of UAX#9: stretches of runs at the highest level down to the lowest odd one are
+/// reversed. Within a run the text keeps the direction of its level.
+fn visual_runs(levels: &[Level]) -> Vec<Range<usize>> {
+    let mut runs: Vec<Range<usize>> = Vec::new();
+    if levels.is_empty() {
+        return runs;
+    }
+    let (mut start, mut lowest, mut highest) = (0, levels[0], levels[0]);
+    for (at, &level) in levels.iter().enumerate().skip(1) {
+        if level != levels[start] {
+            runs.push(start..at);
+            start = at;
+            lowest = lowest.min(level);
+            highest = highest.max(level);
+        }
+    }
+    runs.push(start..levels.len());
+    let Ok(level) = lowest.new_lowest_ge_rtl() else {
+        return runs;
+    };
+    // Stop at the lowest odd level: below it, everything runs left to right.
+    while highest >= level {
+        let count = runs.len();
+        let mut i = 0;
+        while i < count {
+            if levels[runs[i].start] < highest {
+                i += 1;
+                continue;
+            }
+            let mut end = i + 1;
+            while end < count && levels[runs[end].start] >= highest {
+                end += 1;
+            }
+            runs[i..end].reverse();
+            i = end;
+        }
+        if highest.lower(1).is_err() {
+            break;
+        }
+    }
+    runs
+}
+
+/// A number that changes with `levels`, so that a line shaped with others is shaped again.
+fn digest(levels: &[Level]) -> u64 {
+    levels.iter().fold(0xcbf2_9ce4_8422_2325, |hash, level| {
+        (hash ^ u64::from(level.number())).wrapping_mul(0x100_0000_01b3)
+    })
+}
+
 /// Returns whether positioning requires shaping: complex text, tabular figures or a right-to-left
 /// paragraph.
 pub(crate) fn needs_line(text: &str, style: FontStyle, dir: Direction) -> bool {
     !text.is_empty() && (style.spacing != 0 || dir.is_rtl() || needs_shaping(text, style))
+}
+
+/// Returns whether `text` in `dir` may be ordered differently from its own rows: it has a
+/// right-to-left letter, an Arabic number or an explicit direction, which the rows of a paragraph
+/// share. Other text resolves to the paragraph's direction throughout, so a row of it laid out
+/// alone stands as it does in the paragraph.
+pub(crate) fn needs_levels(text: &str, dir: Direction) -> bool {
+    dir.is_rtl()
+        || text.chars().any(|c| {
+            matches!(
+                unicode_bidi::bidi_class(c),
+                BidiClass::R | BidiClass::AL | BidiClass::AN
+            ) || matches!(c as u32, 0x200E | 0x200F | 0x202A..0x202F | 0x2066..0x206A)
+        })
 }
 
 /// Returns whether `text` in `style` needs shaping: it is complex, has digits to make tabular, or

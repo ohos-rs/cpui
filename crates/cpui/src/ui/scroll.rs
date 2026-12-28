@@ -469,7 +469,8 @@ impl<'a> Ui<'a> {
         // Within what the content allows: input and momentum can push the offset past an edge,
         // and the layout clamps it back; drawing it as clamped keeps the content from moving
         // past the edge for the pass that runs before that clamp.
-        let px = |state: &ScrollState| scroll_px(state.metrics().offset, self.ctx.scale);
+        let scale = self.effective_scale();
+        let px = |state: &ScrollState| scroll_px(state.metrics().offset, scale);
         let scroll = match (x_state, horizontal) {
             (Some(x_state), _) => (px(&x_state), px(&state)),
             (None, true) => (px(&state), 0),
@@ -525,11 +526,12 @@ impl<'a> Ui<'a> {
         let Some(state) = ctx.scroll.get_mut(&id) else {
             return ScrollState::default();
         };
-        let (Some((start, len, track)), Some((x, y))) =
+        let (Some((start, len, track)), Some(pointer)) =
             (thumb_of(state, corner), ctx.input.pointer)
         else {
             return *state;
         };
+        let (x, y) = state.transform.inverse_point(pointer);
         let at = if state.horizontal {
             x - state.frame.x - BAR_INSET
         } else {
@@ -627,11 +629,13 @@ impl Context {
     /// is, at its widest.
     pub(crate) fn on_scrollbar_edge(&self, id: Id) -> bool {
         let area = self.scroll.get(&id).filter(|state| state.overflows());
-        area.zip(self.input.pointer)
-            .is_some_and(|(state, (x, y))| match state.horizontal {
+        area.zip(self.input.pointer).is_some_and(|(state, pointer)| {
+            let (x, y) = state.transform.inverse_point(pointer);
+            match state.horizontal {
                 true => y >= state.frame.bottom() - GUTTER && x >= state.frame.x,
                 // Not over a header above the area.
                 false => x >= state.frame.right() - GUTTER && y >= state.frame.y,
-            })
+            }
+        })
     }
 }

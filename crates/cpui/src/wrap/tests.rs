@@ -98,6 +98,27 @@ fn too_long_unit_is_split_by_grapheme() {
 }
 
 #[test]
+fn a_split_unit_keeps_closing_punctuation_off_the_next_line() {
+    // A word too wide for its line splits before the mark, which stays with its last letter.
+    assert_eq!(lines("aaaaaaaa）", 80.0), ["aaaaaaa", "a）"]);
+    assert_eq!(lines("aaaaaaaa。", 80.0), ["aaaaaaa", "a。"]);
+    // Marks stacked together move back together.
+    assert_eq!(lines("aaaaaa）」", 60.0), ["aaaaa", "a）」"]);
+    // With no letter to move, the mark cannot stay: the split goes where it must.
+    assert_eq!(lines("a)", 5.0), ["a", ")"]);
+    // Tracked text splits the same way.
+    let text = "aaaaaa）」";
+    let mut out = Vec::new();
+    let mut breaks = Vec::new();
+    let mut emit = |range| {
+        out.push(&text[range]);
+        false
+    };
+    wrap_tracked(text, 0..text.len(), 60.0, &mut w, &mut breaks, &mut emit);
+    assert_eq!(out, ["aaaaa", "a）」"]);
+}
+
+#[test]
 fn graphemes_are_never_split() {
     let text = "👍🏽👍🏽👍🏽";
     let got = lines(text, 10.0);

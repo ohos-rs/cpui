@@ -449,8 +449,7 @@ fn rounded_rect_spans_match_pixel_by_pixel() {
                     }
                     let px = x as f32 + 0.5;
                     let r = corner_radius(radii, px < center.0, py < center.1);
-                    let d = rounded_distance(area, r, px, py);
-                    let cov = ((0.5 - d).clamp(0.0, 1.0) * 255.0) as u32;
+                    let cov = rounded_coverage(area, r, x, y);
                     if cov > 0 {
                         *p = blend(*p, color, cov);
                     }

@@ -312,3 +312,23 @@ fn title_bar_buttons_control_the_window_and_follow_its_state() {
     harness.frame();
     assert!(!harness.app.focused);
 }
+
+#[test]
+fn the_last_decoration_request_is_sent_for_one_frame() {
+    struct Bar(Option<bool>);
+
+    impl App for Bar {
+        fn ui(&mut self, ui: &mut Ui<'_>) {
+            if let Some(system) = self.0 {
+                ui.set_decorations(!system);
+                ui.set_decorations(system);
+            }
+        }
+    }
+
+    let mut harness = sized(Bar(None), 300.0, 200.0);
+    for wanted in [None, Some(false), Some(false), None, Some(true), None] {
+        harness.app.0 = wanted;
+        assert_eq!(harness.frame().decorations, wanted);
+    }
+}

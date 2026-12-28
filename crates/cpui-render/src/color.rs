@@ -87,3 +87,23 @@ impl Color {
         (c(self.a) << 24) | (c(self.r) << 16) | (c(self.g) << 8) | c(self.b)
     }
 }
+
+/// Converts a single sRGB channel (`0..=1`) to linear light (IEC 61966-2-1).
+pub(crate) fn srgb_to_linear(c: f32) -> f32 {
+    let c = c.clamp(0.0, 1.0);
+    if c <= 0.04045 {
+        c / 12.92
+    } else {
+        ((c + 0.055) / 1.055).powf(2.4)
+    }
+}
+
+/// Converts a single linear-light channel (`0..=1`) to sRGB (IEC 61966-2-1).
+pub(crate) fn linear_to_srgb(x: f32) -> f32 {
+    let x = x.clamp(0.0, 1.0);
+    if x <= 0.003_130_8 {
+        12.92 * x
+    } else {
+        1.055 * x.powf(1.0 / 2.4) - 0.055
+    }
+}

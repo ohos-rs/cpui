@@ -25,7 +25,7 @@ CPUI 是用于 Rust 桌面应用的原生界面框架。它完全在 CPU 上渲�
   <img src="docs/images/gallery-dark.png" width="49%" alt="深色主题下的组件一览">
 </p>
 
-> **CPUI 0.3** 是当前版本系列。各平台的支持情况见[平台](#平台)。
+> **CPUI 0.4** 是当前版本系列。各平台的支持情况见[平台](#平台)。
 
 ## 特点
 
@@ -40,7 +40,7 @@ CPUI 是用于 Rust 桌面应用的原生界面框架。它完全在 CPU 上渲�
 
 ```toml
 [dependencies]
-cpui = "0.3.0"
+cpui = "0.4.3"
 ```
 
 ```rust
@@ -131,6 +131,7 @@ cargo run --release -p cpui --example windows  # 多个窗口共用一个应用
 | Linux | glibc 2.28 | 已验证 |
 | iOS | 16 | 实验性；已在模拟器中验证 |
 | Android | 8（API 26） | 实验性；已在模拟器中验证 |
+| OpenHarmony / HarmonyOS | — | 实验性；使用 `scripts/ohos.sh` 构建 |
 
 详见[路线图](https://cpui.io/zh-cn/guides/roadmap/)。
 

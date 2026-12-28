@@ -6,7 +6,7 @@
 use std::ops::Range;
 use std::time::Duration;
 
-use crate::common::window;
+use crate::common::{rect_center, window};
 use cpui::accesskit::Role;
 use cpui::{
     App, Element, Font, Frame, Key, Rect, Response, Sizing, Style, TextCluster, TextDirection, Ui,
@@ -276,4 +276,43 @@ fn layout_measures_text_as_the_frame_draws_it_at_any_scale() {
         );
         assert_eq!(editor.layout, editor.drawn, "at scale {scale}");
     }
+}
+
+/// An area that asks for a frame on every move of the pointer over it, or one that does not.
+struct Tracker {
+    tracked: bool,
+    rect: Rect,
+}
+
+impl App for Tracker {
+    fn ui(&mut self, ui: &mut Ui<'_>) {
+        let area = ui.custom_area(0, 200, 100);
+        let area = if self.tracked {
+            area.track_pointer()
+        } else {
+            area
+        };
+        self.rect = area.response().rect();
+    }
+
+    fn paint(&mut self, _tag: u32, _frame: &mut Frame<'_>, _rect: Rect) {}
+}
+
+#[test]
+fn an_area_that_tracks_the_pointer_asks_for_a_frame_on_every_move() {
+    let mut harness = window(Tracker {
+        tracked: true,
+        rect: Rect::default(),
+    });
+    harness.frame();
+    let at = rect_center(harness.app.rect);
+    harness.move_to(at);
+    assert!(harness.ctx.pointer_moved(), "the area follows the pointer");
+    harness.move_to((at.0 + 8.0, at.1 + 4.0));
+    assert!(harness.ctx.pointer_moved(), "a move inside it too");
+    // Without it a move inside one widget asks for nothing.
+    harness.app.tracked = false;
+    harness.frame();
+    harness.move_to((at.0 + 16.0, at.1));
+    assert!(!harness.ctx.pointer_moved());
 }

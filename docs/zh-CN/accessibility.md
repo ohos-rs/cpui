@@ -89,7 +89,10 @@ fn disk(ui: &mut Ui<'_>, used: f64) {
 ## 4. 键盘
 
 - `ui.focus(&response)` 把键盘交给某个组件，例如表单的第一个字段或有错误的字段；输入框的 `autofocus` 让它在第一次出现时获得焦点。
+- 在普通对话框内部用 `ui.focus_on_open(&response)` 指定初始焦点。每次打开只处理一次，用户移动焦点后不会抢回。
 - `tab_stop(false)` 让组件不在 Tab 顺序中，点按或 `ui.focus` 仍能到达它。要谨慎使用：Tab 跳过的内容必须另有办法到达，例如快捷键。
+- 若按钮暂时不可用、但用户仍需要找到它，用 `focusable_when_disabled(true)` 保留焦点，再用 `tooltip` 或 `aria_description` 解释原因。按钮仍为禁用状态，不能激活；键盘聚焦时仍可显示提示。
+- 要看清 Tab 和 Shift + Tab 把焦点带到哪里，可以用 `ui.inspect_focus(true)` 在被聚焦的组件上画出它的 id、角色和边界，`ui.focus_history()` 列出每次焦点变化以及是什么移动了焦点。它只用于开发，默认关闭。
 - 不需要焦点的快捷键放在应用的按键绑定里，见[入门指南](guide.md#动作和键位)。
 
 ## 5. 测试

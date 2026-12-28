@@ -1,10 +1,12 @@
 //! Dropdown menus: a click on the trigger opens and closes one, a choice or Escape closes it and
 //! returns focus to the trigger, and the arrow keys move between items.
 
-use crate::common::window;
+use std::time::Duration;
+
+use crate::common::{highlight, row_span, window};
 use cpui::accesskit::{Action, ActionRequest, Role, TreeId};
 use cpui::{App, Key, Style, Ui};
-use cpui_test::Harness;
+use cpui_test::{Harness, Setup};
 
 #[derive(Default)]
 struct Page {
@@ -132,4 +134,79 @@ fn letting_go_on_an_item_after_pressing_the_trigger_chooses_it() {
     harness.release_at(item);
     assert_eq!(harness.app.renamed, 1);
     assert!(!is_open(&harness));
+}
+
+#[test]
+fn the_highlight_follows_the_focused_item_and_enter_chooses_it_at_once() {
+    let mut harness = Harness::with(Setup::new().size(400, 300).motion(true), Page::default());
+    harness.click(Role::Button, "More");
+    harness.settle();
+    let rename = harness.get(Role::MenuItem, "Rename").rect();
+    let panel = harness.only(Role::Menu).rect();
+    let x = rename.x + 5.0;
+    let span = |harness: &Harness<Page>| highlight(harness, x, panel.y, panel.bottom());
+    assert_eq!(span(&harness), None, "no item is active yet");
+    harness.key(Key::Down);
+    assert_eq!(
+        span(&harness),
+        row_span(rename),
+        "the first item shows at once"
+    );
+    harness.key(Key::Down);
+    assert_eq!(span(&harness), row_span(rename), "no time has passed");
+    harness.key(Key::Enter);
+    assert_eq!((harness.app.renamed, harness.app.deleted), (0, 1));
+}
+
+#[test]
+fn reversing_retargets_the_highlight_from_where_it_is() {
+    let mut harness = Harness::with(Setup::new().size(400, 300).motion(true), Page::default());
+    harness.click(Role::Button, "More");
+    harness.settle();
+    let rename = harness.get(Role::MenuItem, "Rename").rect();
+    let delete = harness.get(Role::MenuItem, "Delete").rect();
+    let panel = harness.only(Role::Menu).rect();
+    let x = rename.x + 5.0;
+    let span = |harness: &Harness<Page>| highlight(harness, x, panel.y, panel.bottom());
+    harness.key(Key::Down);
+    harness.key(Key::Down);
+    harness.advance(Duration::from_millis(50));
+    let moving = span(&harness).expect("the highlight is moving");
+    assert!(
+        moving.0 > rename.y && moving.0 < delete.y,
+        "between items: {moving:?}"
+    );
+    harness.key(Key::Up);
+    assert_eq!(
+        span(&harness),
+        Some(moving),
+        "it carries on from where it is"
+    );
+    harness.advance(Duration::from_millis(400));
+    assert_eq!(span(&harness), row_span(rename));
+}
+
+#[test]
+fn the_highlight_fits_rows_of_different_heights_without_motion() {
+    let mut harness = window(Page::default());
+    harness.click(Role::Button, "More");
+    harness.frame();
+    let rename = harness.get(Role::MenuItem, "Rename").rect();
+    let bold = harness.get(Role::MenuItemCheckBox, "Bold").rect();
+    assert!(bold.h > rename.h, "a description makes its row taller");
+    let panel = harness.only(Role::Menu).rect();
+    let x = rename.x + 5.0;
+    for _ in 0..3 {
+        harness.key(Key::Down);
+    }
+    assert_eq!(
+        highlight(&harness, x, panel.y, panel.bottom()),
+        row_span(bold)
+    );
+    harness.key(Key::Up);
+    let delete = harness.get(Role::MenuItem, "Delete").rect();
+    assert_eq!(
+        highlight(&harness, x, panel.y, panel.bottom()),
+        row_span(delete)
+    );
 }

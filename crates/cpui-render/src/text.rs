@@ -1,8 +1,10 @@
 //! Text: font loading, font lookup by name, the glyph cache, shaping and glyph outlines.
 
 pub(crate) mod antialias;
+pub(crate) mod bidi;
 pub(crate) mod color;
 pub(crate) mod emoji;
+pub(crate) mod feature;
 pub(crate) mod font;
 pub(crate) mod font_list;
 pub(crate) mod font_path;

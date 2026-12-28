@@ -61,7 +61,8 @@ fn main() -> Result<(), cpui::Error> {
 | `control_height_sm`、`control_height`、`control_height_lg` | 小号、普通、大号的按钮、输入框和下拉框的高度（默认 24、32、40）。标签栏使用 `control_height` |
 | `row_height` | 菜单、下拉框、列表、表格、树、侧边栏和手风琴中每一行的高度（默认 28）。字号增大时行高随之增加 |
 | `spacing` | 基准间距，其他间距是它的倍数 |
-| `motion` | 悬停、切换等过渡的时长，单位为秒（默认 0.12）。菜单、弹出框、提示等浮层在这段时长内淡入淡出，展开、折叠区块和打开、关闭对话框的时长为它的 5/3；鼠标滚轮每滚一格会在片刻内平滑滚过去，而不是直接跳过去。设为 0 关闭过渡，滚轮也改为直接跳 |
+| `motion` | 悬停、切换等过渡的时长，单位为秒（默认 0.12）。菜单、弹出框、提示等浮层在这段时长内淡入淡出，展开、折叠区块和打开、关闭对话框的时长为它的 5/3；鼠标滚轮每滚一格会在片刻内平滑滚过去，而不是直接跳过去。设为 0 关闭所有动效，滚轮也改为直接跳；见[动效](#7-动效) |
+| `motion_effects` | `motion` 不为 0 时启用的内置动效：`scroll`、`reorder`、`popup` 和 `feedback`，默认全部开启 |
 | `disabled_opacity` | 停用组件的不透明度，默认 0.5 |
 
 控件内部的水平留白由 `spacing` 计算得出，因此同一尺寸的控件高度相同，主题改变后比例保持不变。各种行的左右留白均为 8 像素。
@@ -118,7 +119,8 @@ fn meter(ui: &mut Ui<'_>, fraction: f32) {
 | 边框和幽灵按钮 | `surface`、`muted`、`border_strong`、`foreground` |
 | 危险按钮 | `danger`、`danger_hover`、`danger_active`、`danger_foreground` |
 | 输入框 | `surface`、`border`、`border_strong`（悬停）、`accent`（光标）、`selection` |
-| 复选框、开关 | `accent`、`accent_foreground`、`border_strong`、`radius_sm` |
+| 复选框 | `accent`、`accent_foreground`、`border_strong`、`radius_sm` |
+| 开关 | 关闭态轨道用 `border_strong` 和 `muted_foreground`，开启态轨道用 `accent` 和 `accent_hover`；关闭态拇指用 `switch_thumb_off`（默认为白色），开启态拇指用 `accent_foreground` |
 | 滑块、进度条 | `accent`、`muted`、`surface` |
 | 徽章、提示条 | `muted` 和 `foreground`，或 `accent`、`success`、`warning`、`danger` 的淡色底配同色文字 |
 | 头像首字母 | 默认用 `muted` 和 `muted_foreground`；用 `.bg()` 和 `.text_color()` 自定义底色和文字色，用 `.bg_gradient()` 在底色上叠加渐变 |
@@ -333,6 +335,8 @@ let options = Options::new("编辑器")
 
 `Options::mono_font` 以相同方式设置等宽字体，等宽文字用 `ui.text(…).mono()` 绘制。
 
+所配置的字体中若有彩色 emoji 字体，它会先于系统的 emoji 字体，为所有文字绘制它包含的 emoji。例如 Windows 自带的 emoji 字体没有国旗，列入一款带国旗的字体即可显示。
+
 文字有九档具名字重，从 `.font_thin()` 到 `.font_black()`。其他字重使用 `.font_weight(FontWeight(650))`：
 
 ```rust
@@ -383,6 +387,7 @@ let article = move |ui: &mut Ui<'_>| {
 - `weights` 设置常规文字的字重，取值 100 到 900，界面字体和等宽字体各有一个值。文字上设置的字重是相对该值的偏移：如上例设为 450 时，`.font_bold()` 按 750 绘制。
 - `cjk_language` 决定汉字使用的字形，部分汉字在中文、日文和韩文中写法不同。未设置时取用户语言列表中第一个使用汉字的语言，Linux 上按系统区域设置。
 - `FontSet::add` 注册一个 `FontStack`，即另一类文字（例如文档正文）使用的一组字体。它返回一个 `FontKind`，用于选用这组字体。`FontKind::Math` 为内置种类，用于绘制公式。
+- `features` 为界面文字和等宽文字打开或关闭 OpenType 特性，例如带斜杠的零（`zero`）或风格集（`ss01`），每项由标签和取值组成；`FontStack::features` 可替换该种类使用的列表。把单个字符替换为单个字形的特性也作用于终端、代码编辑器等使用的格子字形。连字仍由文字样式决定，关闭 `liga` 或 `calt` 后所有文字都不再使用连字。
 
 文字组件用 `.font(种类)` 选择字体种类。画布用 `Font` 绘制和测量文字，`Font` 包含种类、字号和样式：`p.text(Font::new(body, 16.0).bold(), 位置, 文字, 颜色)`。
 
@@ -434,7 +439,7 @@ let options = Options::new("Kiosk").text_scale(TextScale::Fixed(1.0));
 
 ## 7. 动效
 
-悬停、开关、复选框和焦点的变化在 `motion` 设定的时长内平滑过渡。过渡期间只重绘相应的组件。将 `motion` 设为 0 可关闭所有过渡。
+悬停、开关、复选框和焦点的变化在 `motion` 设定的时长内平滑过渡。过渡期间只重绘相应的组件。将 `motion` 设为 0 可关闭所有过渡。它是总开关：重新打开后会恢复下面各类动效各自的设置。
 
 在自定义组件中，`ui.animate(键, 目标)` 返回一个以相同节奏趋近目标的值：
 
@@ -460,6 +465,49 @@ fn slide(ui: &mut Ui<'_>, open: &mut bool) {
     ui.checkbox(open, "显示面板");
     let motion = Motion::new(0.18).cubic_bezier(0.2, 0.0, 0.0, 1.0);
     let t = ui.animate_with("panel", if *open { 1.0 } else { 0.0 }, motion);
+    ui.canvas(200, 8).paint(|p| {
+        let accent = p.theme().accent;
+        p.rect(Rect::new(0.0, 0.0, 200.0 * t, 8.0), accent);
+    });
+}
+```
+
+目标在中途改变时也需要保留速度的运动，可以用 `ui.spring(键, 目标)`：它返回由临界阻尼弹簧驱动的值，从静止开始时不过冲，反向时先沿原方向滑行片刻再掉头。新的键从目标处开始。`ui.spring_with(键, 目标, 弹簧)` 使用指定的 `Spring`，其中 `frequency`（弧度/秒）决定速度，`damping` 为阻尼比，决定是否过冲；自定义组件接管直接拖动时，用 `ui.snap_spring(键, 值)` 把它停在指定值并清除速度。每帧传入目标即可，只在弹簧稳定之前请求重绘；主题的 `motion` 为 0 时直接跳到目标。
+
+```rust
+use cpui::{Rect, Spring, Ui};
+
+fn marker(ui: &mut Ui<'_>, dragging: bool, pointer_x: f32, target_x: f32) {
+    let spring = Spring::critically_damped().frequency(30.0);
+    let x = if dragging {
+        ui.snap_spring("marker", pointer_x)
+    } else {
+        ui.spring_with("marker", target_x, spring)
+    };
+    ui.canvas(200, 8).paint(|p| {
+        let accent = p.theme().accent;
+        p.rect(Rect::new(x, 0.0, 8.0, 8.0), accent);
+    });
+}
+```
+
+### 各类动效
+
+应用可以用 `theme.with_motion_effect(动效, 是否开启)` 或 `theme.with_motion_effects(设置)` 单独关闭某一类内置动效，其余照常运动。动效分为：`MotionEffect::Scroll`，包括滚轮平滑、列表平滑滚动和滚动吸附；`MotionEffect::Reorder`，可重新排序列表中条目滑入位置；`MotionEffect::Popup`，弹出层、菜单、对话框、提示消息以及 `ui.reveal` 的淡入淡出或滑动；`MotionEffect::Feedback`，悬停、焦点、按下、选中以及其他控件状态变化。关闭一类正在进行的动效时，它会立即停到终点并不再请求重绘；拖动滚动条、触摸滚动等直接操作仍然跟手。将 `motion` 设为 0 再打开，这些设置保持不变。
+
+`theme.motion_enabled(动效)` 返回某类动效是否启用，自定义控件可以据此保持一致：
+
+```rust
+use cpui::{MotionEffect, Rect, Ui};
+
+fn details(ui: &mut Ui<'_>, open: &mut bool) {
+    ui.checkbox(open, "显示详情");
+    let target = if *open { 1.0 } else { 0.0 };
+    let t = if ui.theme().motion_enabled(MotionEffect::Feedback) {
+        ui.animate("details", target)
+    } else {
+        target
+    };
     ui.canvas(200, 8).paint(|p| {
         let accent = p.theme().accent;
         p.rect(Rect::new(0.0, 0.0, 200.0 * t, 8.0), accent);

@@ -1,7 +1,7 @@
 //! Filling with a gradient.
 
 use super::{
-    BLEND_COST, Canvas, Covered, IRect, blend, blend_alpha, corner_radius, rounded_distance,
+    BLEND_COST, Canvas, Covered, IRect, blend, blend_alpha, corner_radius, rounded_coverage,
 };
 use crate::gradient::{Fine, Layout, dither};
 use crate::parallel;
@@ -77,8 +77,7 @@ impl Canvas<'_> {
                             true => {
                                 let px = x as f32 + 0.5;
                                 let r = corner_radius(radii, px < center.0, py < center.1);
-                                let d = rounded_distance(area, r, px, py);
-                                ((0.5 - d).clamp(0.0, 1.0) * 255.0) as u32
+                                rounded_coverage(area, r, x, y)
                             }
                             false => 255,
                         };

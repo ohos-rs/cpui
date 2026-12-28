@@ -294,8 +294,12 @@ impl<'a> Field<'_, 'a> {
             };
             // A press on the label focuses that control, if it can be used.
             let target = at.map_or(stop, |at| Some(declared[at].id));
-            let usable = |id: &Id| ui.ctx.focusables[focusables..].iter().any(|(s, _)| s == id);
-            if clicked && let Some(target) = target.filter(usable) {
+            let usable =
+                |id: &Id| ui.ctx.focusables[focusables..].iter().any(|(stop, _)| stop == id);
+            if clicked
+                && at.is_none_or(|i| !declared[i].disabled)
+                && let Some(target) = target.filter(usable)
+            {
                 ui.ctx.focus = Some(target);
                 ui.ctx.focus_visible = true;
             }

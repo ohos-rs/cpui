@@ -13,7 +13,7 @@ CPUI requires Rust 1.89 or later. Add it to your project's dependencies:
 
 ```toml
 [dependencies]
-cpui = "0.3.0"
+cpui = "0.4.3"
 ```
 
 Optional features add capabilities that not every application needs:
@@ -27,7 +27,7 @@ Optional features add capabilities that not every application needs:
 
 ```toml
 [dependencies]
-cpui = { version = "0.3.0", features = ["jpeg", "i18n"] }
+cpui = { version = "0.4.3", features = ["jpeg", "i18n"] }
 ```
 
 ## 2. A first window
@@ -201,9 +201,9 @@ fn settings(ui: &mut Ui<'_>, volume: &mut f32, muted: &mut bool, look: &mut Appe
 | Button | `button`, with `primary`, `outline`, `ghost`, `danger`, `link`, `small`, `large`, `icon`, `loading` |
 | Checkbox, radio button, switch, toggle | `checkbox(&mut bool, …)`, `radio(&mut V, value, …)`, `radio_group(&mut V)` for a named set of them, `switch(&mut bool, …)`, `toggle(&mut bool, …)`, `toggle_group(&mut Option<V>)`, `segmented(&mut V)` for exactly one of a few |
 | Text input | `text_input(&mut String)`, with `placeholder`, `multiline`, `autofocus`; `max_rows` lets a multiline one grow with its text, `h_fill` makes it take the remaining height, as in an editor, `no_wrap` keeps its lines whole and `mono` sets the monospace font, for code and logs |
-| Number input, slider | `number_input(&mut N, range)`, `slider(&mut N, range)`, `range_slider(&mut N, &mut N, range)`, where `N` is any integer type, `f32` or `f64`. Both sliders take `min_h(40)` to enlarge their pointer target without changing the track or thumbs |
+| Number input, slider | `number_input(&mut N, range)` (with `no_steppers` to omit the − and + buttons), `slider(&mut N, range)`, `range_slider(&mut N, &mut N, range)`, where `N` is any integer type, `f32` or `f64`. Both sliders take `min_h(40)` to enlarge their pointer target without changing the track or thumbs |
 | Select, tabs | `select(&mut V, &[(value, text)])`, `combobox(&mut V, &[(value, text)])` that filters as you type, `multi_combobox(&mut Vec<V>, &[(value, text)])` for multiple selection, `creatable(&mut Option<String>)` on both for options the user types, `tabs(&mut V, &[(value, text)])`, `closable` for open files, scrolling across where they do not fit |
-| Dates and times | `calendar(&mut Option<Date>)`, `date_picker(&mut Option<Date>)`; for a range of days, `calendar_range(&mut Option<(Date, Date)>)`, `date_range_picker(&mut Option<(Date, Date)>)`; `time_input(&mut Option<Time>)`, with `min`, `max` and `step` in minutes, on the 12-hour clock where the locale uses it |
+| Dates and times | `calendar(&mut Option<Date>)`, `date_picker(&mut Option<Date>)`; for a range of days, `calendar_range(&mut Option<(Date, Date)>)`, `date_range_picker(&mut Option<(Date, Date)>)`; `time_input(&mut Option<Time>)`, with `min`, `max`, `step` in minutes, and `no_steppers` to omit the − and + buttons, on the 12-hour clock where the locale uses it |
 | Navigation | `sidebar_item(&mut V, value, …)`, `sidebar_label` |
 | Table | `table(&columns, rows)`, with each row declared in `show` |
 | Pagination | `pagination(&mut page, pages)`, with `siblings(n)` for the pages either side and `simple()` for just the page and count |
@@ -463,6 +463,31 @@ beside it: on hover, on a click, or with Right, Enter or Space. Left or Escape c
 choosing an item closes every menu it is in. Crossing other rows on the way to an open submenu
 keeps it open; resting on one for a moment gives way to that row.
 
+For content of your own that should close the way a popup does, `ui.reveal(key, open)` fades a
+subtree out while keeping it inert: it stays drawn, but takes no pointer input, is skipped by Tab
+and assistive technology, and focus inside it is cleared. Once fully hidden it is not built;
+reopening mid-fade resumes from the progress shown. It follows the `Popup` motion effect and
+closes at once when motion is off. `.restore_focus(&trigger)` returns focus to the trigger when
+focus was inside:
+
+```rust
+use cpui::Ui;
+
+fn tools(ui: &mut Ui<'_>, open: &mut bool) {
+    let tools = ui.button("Tools").response();
+    if tools.clicked() {
+        *open = !*open;
+    }
+    ui.reveal("tools", *open)
+        .restore_focus(&tools)
+        .children(|ui, shown| {
+            ui.row().opacity(shown).children(|ui| {
+                ui.button("Pin");
+            });
+        });
+}
+```
+
 Popups are drawn in overlays above the rest of the interface, so their containers do not clip
 them. `ui.is_dialog_open(key)` reports whether a dialog is open, and `ui.dialog_dismissed(key)`
 whether the user closed it this frame, with Escape, a click on the scrim or a cancel, as opposed to
@@ -474,6 +499,10 @@ rested on it for a tenth of a second;
 places it elsewhere and has it wait longer. Ending that with `.children(|ui| …)` shows content of
 its own in place of the text, such as a title over a line that explains it; the text is still
 what assistive technology reads.
+
+Use `.focus_trigger(&control)` on `tooltip_with(&label, text)` to keep the tooltip by the label
+when the control has keyboard focus. Hover stays on the label, and the text describes the control
+for assistive technology unless it already has an explicit description.
 
 Dialogs, popovers, hover cards and floating panels pass their built-in scroll viewport to
 `children_with_viewport(|ui, viewport| …)`. Compare it with `Response::rect()` in window logical
@@ -617,7 +646,11 @@ are drawn.
   window, and a double click there does what it does on the title bar. Other platforms keep the
   system title bar.
 - `Options::decorations(false)` opens a window without the system's title bar and border, for
-  a bar of your own or an overlay. Give a part of the interface `.drag_window()` to move the
+  a bar of your own or an overlay. To switch back and forth, call `ui.set_decorations(system_bar)`
+  each frame. CPUI asks the system only when the setting changes, and a change asked for while
+  full screen takes effect on leaving it. The call has no effect on the web or mobile, or on
+  transparent windows on Windows, which have no decorations.
+  Give a part of the interface `.drag_window()` to move the
   window; a resizable one is still resized by its edges, except where a widget in that part is,
   so that its close button is pressed even in its corner. On Windows, unless transparent, it is
   resized from just outside its sides and bottom, so that a scrollbar there takes presses, and
@@ -660,7 +693,7 @@ are drawn.
 - `ui.dropped_files()` returns the files dropped onto the window this frame, and `ui.files_hovering()` tells whether files are being dragged over it, for a drop hint. On Windows and macOS, text and links dragged in from other programs arrive in `ui.dropped_text()`, with `ui.text_hovering()` for the hint; the pointer is where they are, so `response.hovered()` of a widget tells which one they were dropped on, and a `text_input` takes the text at that place. Linux reports files only. A program running as administrator on Windows takes no drops from programs that do not, which is how Windows keeps them apart.
   `ui.files_hovering()` reports whether files are being dragged over the window, for showing a
   drop hint.
-- `ui.drag_out(&response, || DragOut::text(..))` makes a widget a source of text or files for other programs, on Windows and macOS. It starts as `drag_source` does, the system carries the drag with a small picture of its label, and the call returns `DragEnd::Dropped` or `DragEnd::Cancelled` on the frame after. Programs get a copy, and the drag can be dropped on this window too. `DragOut::files` drags files by their paths.
+- `ui.drag_out(&response, || DragOut::text(..))` makes a widget a source of text or files for other programs, on Windows and macOS. It starts as `drag_source` does, the system carries the drag with a small picture of its label, and the call returns `DragEnd::Dropped` or `DragEnd::Cancelled` on the frame after. Programs get a copy, and the drag can be dropped on this window too. `DragOut::files` drags files by their paths. For files that first have to be made, such as ones extracted from an archive, `DragOut::files_later(count, prepare)` starts the drag at once and runs `prepare` when the program they are dropped on asks for them, so the button need not be held until they exist. In a table, `row.response()` is the response of the whole row, so a row can be a source without its cells taking the press from the table.
 - File dialogs do not block the interface. `ui.show_file_dialog(key, dialog)` opens a dialog after
   this frame. After the user chooses, `ui.file_dialog_result(key)` returns the paths in a later
   frame. A cancelled dialog produces no result; `ui.file_dialog_outcome(key)` also tells a cancel

@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use cpui::{App, Color, IconName, Rect, Response, Sizing, Ui};
+use cpui::{App, Color, IconName, MotionEffect, Rect, Response, Sizing, Theme, Ui};
 use cpui_test::{Harness, Role, Setup};
 
 use crate::common::{rect_center, sized};
@@ -187,4 +187,54 @@ fn state_changes_ease_over_the_motion_duration() {
     // The spinner in the card never rests, so the clock moves past the transition instead.
     harness.advance(Duration::from_millis(200));
     assert_eq!(color(&harness), HOVER);
+}
+
+#[test]
+fn turning_off_scroll_motion_keeps_hover_and_focus_fading() {
+    let theme = Theme::light().with_motion_effect(MotionEffect::Scroll, false);
+    let setup = Setup::new().size(300, 200).theme(theme).motion(true);
+    let mut harness = Harness::with(setup, Card::default());
+    harness.move_to(CORNER);
+    harness.advance(Duration::from_millis(16));
+    let midway = color(&harness);
+    assert!(
+        midway != BASE && midway != HOVER,
+        "hover still fades: {midway:06x}"
+    );
+    harness.advance(Duration::from_millis(200));
+    assert_eq!(color(&harness), HOVER);
+
+    let input = harness.only(Role::TextInput).center();
+    harness.click_at(input);
+    harness.move_to((290.0, 190.0));
+    harness.advance(Duration::from_millis(16));
+    let edge_mid = edge(&harness);
+    assert!(
+        edge_mid != BASE && edge_mid != 0xff0000,
+        "focus still fades: {edge_mid:06x}"
+    );
+    harness.advance(Duration::from_millis(200));
+    assert_eq!(edge(&harness), 0xff0000);
+}
+
+struct Button;
+
+impl App for Button {
+    fn ui(&mut self, ui: &mut Ui<'_>) {
+        ui.button("Button");
+    }
+}
+
+#[test]
+fn turning_off_feedback_motion_settles_controls_and_stops_repainting() {
+    let setup = Setup::new().size(300, 200).motion(true);
+    let mut harness = Harness::with(setup, Button);
+    assert!(harness.hover(Role::Button, "Button").repaint, "hover fades");
+    harness
+        .ctx
+        .set_theme(Theme::light().with_motion_effect(MotionEffect::Feedback, false));
+    assert!(!harness.frame().repaint, "hover settles at once");
+    // Turning it back on restores the fade.
+    harness.ctx.set_theme(Theme::light());
+    assert!(harness.leave().repaint, "hover fades out again");
 }

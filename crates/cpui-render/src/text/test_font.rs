@@ -37,6 +37,30 @@ pub(crate) fn font_with_glyphs(family: &str, glyphs: &[(char, u16, [i16; 4])]) -
     build(&names, 400, false, &entries, &[])
 }
 
+/// Returns a regular test font with the given glyphs and a `GSUB` single substitution for
+/// `feature` replacing `from` with `to`.
+pub(crate) fn font_with_substitution(
+    family: &str,
+    glyphs: &[(char, u16, [i16; 4])],
+    feature: &[u8; 4],
+    from: char,
+    to: char,
+) -> Vec<u8> {
+    let names = Names {
+        family,
+        subfamily: "Regular",
+        typographic_family: Some(family),
+        typographic_subfamily: Some("Regular"),
+    };
+    let entries: Vec<_> = glyphs.iter().map(|&(c, adv, r)| (c, adv, Some(r))).collect();
+    let mut chars: Vec<char> = entries.iter().map(|&(c, ..)| c).collect();
+    chars.sort_unstable();
+    let id = |c: char| chars.binary_search(&c).unwrap() as u16 + 1;
+    let mut tables = font_tables(&names, 400, false, &entries, &[]);
+    tables.push((b"GSUB", gsub(feature, id(from), id(to))));
+    pack(tables)
+}
+
 /// Returns a 500-unit font with signed kerning adjustments for the given pairs.
 pub(crate) fn font_with_kerning(family: &str, chars: &str, pairs: &[(char, char, i16)]) -> Vec<u8> {
     let names = Names {
@@ -182,6 +206,95 @@ fn color_tables(colr: Vec<u8>) -> Vec<u8> {
     cpal.extend([0, 0, 255, 255, 255, 0, 0, 128]);
     tables.extend([(b"COLR", colr), (b"CPAL", cpal)]);
     pack(tables)
+}
+
+/// Returns a font mapping each of `chars` to a blank glyph, with an empty `COLR` table when
+/// `colored`: what tells a color emoji font from a text font.
+pub(crate) fn emoji_font(family: &str, chars: &[char], colored: bool) -> Vec<u8> {
+    let glyphs: Vec<_> = chars.iter().map(|&c| (c, 500, None)).collect();
+    pack(emoji_tables(family, &glyphs, colored))
+}
+
+/// Returns a color emoji font like [`emoji_font`] that draws the two regional indicators of `flag`,
+/// which must be among `chars`, as one glyph 900 units wide, the way emoji fonts compose a flag: a
+/// `ccmp` rule replaces the pair with the glyph of [`FLAG`].
+pub(crate) fn flag_font(family: &str, chars: &[char], flag: [char; 2]) -> Vec<u8> {
+    let mut glyphs: Vec<_> = chars.iter().map(|&c| (c, 500, None)).collect();
+    glyphs.push((FLAG, 900, None));
+    let mut tables = emoji_tables(family, &glyphs, true);
+    // Glyphs follow `.notdef` in character order.
+    let mut sorted: Vec<char> = glyphs.iter().map(|&(c, ..)| c).collect();
+    sorted.sort_unstable();
+    let [first, second, joined] =
+        [flag[0], flag[1], FLAG].map(|c| sorted.binary_search(&c).unwrap() as u16 + 1);
+    tables.push((b"GSUB", ligature(first, second, joined)));
+    pack(tables)
+}
+
+/// The private use character whose glyph is the flag of [`flag_font`].
+const FLAG: char = '\u{f0000}';
+
+/// The tables of [`emoji_font`]: a glyph for each character, and the `COLR` table when `colored`.
+fn emoji_tables(
+    family: &str,
+    glyphs: &[(char, u16, Option<[i16; 4]>)],
+    colored: bool,
+) -> Vec<(&'static [u8; 4], Vec<u8>)> {
+    let names = Names {
+        family,
+        subfamily: "Regular",
+        typographic_family: Some(family),
+        typographic_subfamily: Some("Regular"),
+    };
+    let mut tables = font_tables(&names, 400, false, glyphs, &[]);
+    if colored {
+        // Version 0 without base glyphs or layers.
+        let mut colr = Vec::new();
+        for value in [0, 0] {
+            be16(&mut colr, value);
+        }
+        be32(&mut colr, 14);
+        be32(&mut colr, 14);
+        be16(&mut colr, 0);
+        tables.push((b"COLR", colr));
+    }
+    tables
+}
+
+/// A `GSUB` table whose one rule, the `ccmp` feature of every script, replaces glyph `first`
+/// followed by glyph `second` with `joined`.
+fn ligature(first: u16, second: u16, joined: u16) -> Vec<u8> {
+    let mut out = Vec::new();
+    // Version 1.0, then the lists of scripts, features and lookups.
+    be32(&mut out, 0x0001_0000);
+    for offset in [10, 30, 44] {
+        be16(&mut out, offset);
+    }
+    // One script, `DFLT`: no languages but the default, whose only feature is the first.
+    be16(&mut out, 1);
+    out.extend_from_slice(b"DFLT");
+    for value in [8, 4, 0, 0, 0xffff, 1, 0] {
+        be16(&mut out, value);
+    }
+    // One feature, `ccmp`, of the first lookup.
+    be16(&mut out, 1);
+    out.extend_from_slice(b"ccmp");
+    for value in [8, 0, 1, 0] {
+        be16(&mut out, value);
+    }
+    // One lookup of ligatures (type 4) with one subtable.
+    for value in [1, 4, 4, 0, 1, 8] {
+        be16(&mut out, value);
+    }
+    // The subtable: its coverage 18 bytes in, and one set of one ligature of two glyphs.
+    for value in [1, 18, 1, 8, 1, 4, joined, 2, second] {
+        be16(&mut out, value);
+    }
+    // The coverage: the glyph a ligature starts with.
+    for value in [1, 1, first] {
+        be16(&mut out, value);
+    }
+    out
 }
 
 /// Returns a 500-unit font with a `trak` table adding 40 units to every character at any size,
@@ -399,6 +512,46 @@ fn pack(mut tables: Vec<(&[u8; 4], Vec<u8>)>) -> Vec<u8> {
     out
 }
 
+/// Builds a `GSUB` table with one single-substitution lookup for `feature`.
+fn gsub(feature: &[u8; 4], from: u16, to: u16) -> Vec<u8> {
+    let mut out = Vec::new();
+    be32(&mut out, 0x0001_0000);
+    be16(&mut out, 10); // ScriptList
+    be16(&mut out, 30); // FeatureList
+    be16(&mut out, 44); // LookupList
+    // ScriptList: DFLT script whose default language uses feature 0.
+    be16(&mut out, 1);
+    out.extend_from_slice(b"DFLT");
+    be16(&mut out, 8);
+    be16(&mut out, 4);
+    be16(&mut out, 0);
+    be16(&mut out, 0);
+    be16(&mut out, 0xffff);
+    be16(&mut out, 1);
+    be16(&mut out, 0);
+    // FeatureList
+    be16(&mut out, 1);
+    out.extend_from_slice(feature);
+    be16(&mut out, 8);
+    be16(&mut out, 0);
+    be16(&mut out, 1);
+    be16(&mut out, 0);
+    // LookupList: one single-substitution lookup, format 1.
+    be16(&mut out, 1);
+    be16(&mut out, 4);
+    be16(&mut out, 1);
+    be16(&mut out, 0);
+    be16(&mut out, 1);
+    be16(&mut out, 8);
+    be16(&mut out, 1);
+    be16(&mut out, 6);
+    be16(&mut out, (i32::from(to) - i32::from(from)) as i16 as u16);
+    be16(&mut out, 1);
+    be16(&mut out, 1);
+    be16(&mut out, from);
+    out
+}
+
 /// Builds a horizontal format 0 `kern` subtable.
 fn kern(chars: &[char], pairs: &[(char, char, i16)]) -> Vec<u8> {
     let id = |c| chars.binary_search(&c).unwrap() as u16 + 1;
@@ -578,10 +731,13 @@ fn glyf_and_loca(glyphs: &[(char, u16, Option<[i16; 4]>)]) -> (Vec<u8>, Vec<u8>)
     (glyf, loca)
 }
 
-/// `cmap` table: one format 4 Windows BMP subtable mapping `chars` to glyphs 1 onward.
+/// `cmap` table: one format 4 Windows BMP subtable mapping `chars` to glyphs 1 onward, and with
+/// characters past the BMP a format 12 subtable of all of them.
 fn cmap(chars: &[char]) -> Vec<u8> {
-    let mut chars: Vec<u16> = chars.iter().map(|&c| c as u16).collect();
-    chars.sort_unstable();
+    let mut all: Vec<u32> = chars.iter().map(|&c| c as u32).collect();
+    all.sort_unstable();
+    // Glyphs are in code point order, so those of the BMP come first.
+    let chars: Vec<u16> = all.iter().filter_map(|&c| u16::try_from(c).ok()).collect();
     // One segment per character, then the required 0xFFFF segment.
     let segments = chars.len() as u16 + 1;
     let search = 2 * (1u16 << (15 - segments.leading_zeros()));
@@ -610,13 +766,35 @@ fn cmap(chars: &[char]) -> Vec<u8> {
         be16(&mut table, 0);
     }
 
-    let mut out = Vec::with_capacity(12 + table.len());
+    let full = all.len() > chars.len();
+    let records = 1 + u16::from(full);
+    let start = 4 + 8 * u32::from(records);
+    let mut out = Vec::with_capacity(start as usize + table.len());
     be16(&mut out, 0);
-    be16(&mut out, 1);
+    be16(&mut out, records);
     be16(&mut out, 3);
     be16(&mut out, 1);
-    be32(&mut out, 12);
+    be32(&mut out, start);
+    if full {
+        // Windows, full Unicode.
+        be16(&mut out, 3);
+        be16(&mut out, 10);
+        be32(&mut out, start + table.len() as u32);
+    }
     out.extend_from_slice(&table);
+    if full {
+        // Format 12: one group per character.
+        be16(&mut out, 12);
+        be16(&mut out, 0);
+        be32(&mut out, 16 + 12 * all.len() as u32);
+        be32(&mut out, 0);
+        be32(&mut out, all.len() as u32);
+        for (glyph, &c) in (1u32..).zip(&all) {
+            for value in [c, c, glyph] {
+                be32(&mut out, value);
+            }
+        }
+    }
     out
 }
 

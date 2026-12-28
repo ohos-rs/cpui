@@ -19,7 +19,7 @@ needs no display, so the same tests run on a developer's machine and in CI.
 
 ```toml
 [dev-dependencies]
-cpui-test = "0.3.0"
+cpui-test = "0.4.3"
 ```
 
 Tests go where Rust tests go, in the files of `tests/` or in a `#[cfg(test)]` module:

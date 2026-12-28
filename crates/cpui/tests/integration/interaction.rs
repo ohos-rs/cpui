@@ -3,7 +3,7 @@
 use std::time::Duration;
 
 use cpui::accesskit::Role;
-use cpui::{App, Edges, Key, Place, Rect, Style, TableColumn, Theme, Ui};
+use cpui::{App, Edges, Key, MotionEffect, Place, Rect, Style, TableColumn, Theme, Ui};
 use cpui_test::{Harness, Setup};
 
 use crate::common::{sized, window};
@@ -624,6 +624,33 @@ fn wheel_notches_glide_and_a_press_stops_them_where_they_are() {
 }
 
 #[test]
+fn turning_scroll_motion_off_settles_a_glide_and_keeps_scrolling_directly() {
+    let mut f = flick();
+    let notches = |f: &mut Harness<Rows>, count: f32| {
+        (f.ctx.input.scroll, f.ctx.input.scroll_notches) = (count * 40.0, true);
+        f.step()
+    };
+    assert!(notches(&mut f, 5.0), "the notches glide");
+    f.step();
+    assert!(f.first_row() < 10, "part of the way");
+    f.ctx.set_theme(Theme::light().with_motion_effect(MotionEffect::Scroll, false));
+    f.step();
+    assert_eq!(f.first_row(), 10, "the glide lands where it was going");
+    // The scrollbar's own fade may run on, but the list itself stops asking for frames.
+    f.settle();
+    assert!(!f.step(), "no frames follow once it settles");
+    // A notch applies at once.
+    assert!(!notches(&mut f, 1.0));
+    assert_eq!(f.first_row(), 12);
+    // A touch drag still follows the pointer.
+    f.ctx.input.pointer = Some((100.0, 100.0));
+    f.ctx.input.down = true;
+    (f.ctx.input.scroll, f.ctx.input.touch_scroll) = (20.0, true);
+    assert!(!f.step());
+    assert_eq!(f.first_row(), 13);
+}
+
+#[test]
 fn fling_stops_at_the_edge() {
     let mut f = flick();
     f.flick(-16.0, 10);
@@ -735,6 +762,120 @@ fn an_area_scrolling_both_ways_moves_and_flings_diagonally() {
         lifted.0 >= 72.0 && x > lifted.0 && y > lifted.1,
         "{lifted:?} {x} {y}"
     );
+}
+
+/// Two sibling scroll areas, each with room below, as their offsets (left, right).
+#[derive(Default)]
+struct Panes {
+    offsets: (f32, f32),
+    left_open: bool,
+    cover: bool,
+}
+
+impl App for Panes {
+    fn ui(&mut self, ui: &mut Ui<'_>) {
+        ui.row().gap(0.0).w_fill().h_fill().children(|ui| {
+            if self.left_open {
+                ui.key("left", |ui| {
+                    let (_, area) = ui.scroll().w(200.0).h(200.0).children_with_response(|ui| {
+                        ui.column().h(600.0).children(|_| {});
+                    });
+                    self.offsets.0 = ui.scroll_offset(&area);
+                });
+            }
+            ui.key("right", |ui| {
+                let (_, area) = ui.scroll().w(200.0).h(200.0).children_with_response(|ui| {
+                    ui.column().h(600.0).children(|_| {});
+                });
+                self.offsets.1 = ui.scroll_offset(&area);
+            });
+        });
+        if self.cover {
+            ui.overlay(Place::Fill).style(Style::default()).children(|_| {});
+        }
+    }
+}
+
+trait PanesExt {
+    fn scroll(&mut self, at: (f32, f32), amount: f32, notches: bool, began: bool) -> (f32, f32);
+}
+
+impl PanesExt for Harness<Panes> {
+    fn scroll(&mut self, at: (f32, f32), amount: f32, notches: bool, began: bool) -> (f32, f32) {
+        let input = &mut self.ctx.input;
+        input.pointer = Some(at);
+        input.scroll = amount;
+        input.scroll_notches = notches;
+        input.scroll_began = began;
+        self.frame();
+        self.app.offsets
+    }
+}
+
+#[test]
+fn a_trackpad_gesture_keeps_its_pane_across_a_sibling() {
+    let mut h = Harness::with(
+        Setup::new().size(400, 200),
+        Panes {
+            left_open: true,
+            ..Panes::default()
+        },
+    );
+    h.frame();
+    h.frame();
+    let left = (50.0, 50.0);
+    let right = (250.0, 50.0);
+    assert_eq!(h.scroll(left, 40.0, false, true), (40.0, 0.0));
+    // Coasting over the sibling keeps scrolling where the gesture began.
+    h.advance(Duration::from_millis(16));
+    assert_eq!(h.scroll(right, 20.0, false, false), (60.0, 0.0));
+    // Momentum that begins after the fingers lift goes on with the same gesture.
+    h.ctx.input.scroll_ended = true;
+    h.frame();
+    h.advance(Duration::from_millis(16));
+    assert_eq!(h.scroll(right, 10.0, false, false), (70.0, 0.0));
+    // A wheel notch after it ends routes to the pane under the pointer again.
+    h.ctx.input.scroll_ended = true;
+    h.frame();
+    assert_eq!(h.scroll(right, 20.0, true, false), (70.0, 20.0));
+    // A new direct gesture starts at the pane under the pointer.
+    assert_eq!(h.scroll(right, 20.0, false, true), (70.0, 40.0));
+}
+
+#[test]
+fn the_rest_of_a_gesture_is_dropped_when_its_pane_closes_or_is_covered() {
+    for close in [true, false] {
+        let mut h = Harness::with(
+            Setup::new().size(400, 200),
+            Panes {
+                left_open: true,
+                ..Panes::default()
+            },
+        );
+        h.frame();
+        h.frame();
+        assert_eq!(h.scroll((50.0, 50.0), 40.0, false, true), (40.0, 0.0));
+        if close {
+            h.app.left_open = false;
+        } else {
+            h.app.cover = true;
+        }
+        h.frame();
+        h.advance(Duration::from_millis(16));
+        let at = if close { (50.0, 50.0) } else { (250.0, 50.0) };
+        assert_eq!(
+            h.scroll(at, 20.0, false, false),
+            (40.0, 0.0),
+            "close={close}"
+        );
+        if close {
+            assert_eq!(
+                h.scroll(at, 20.0, false, true),
+                (40.0, 20.0),
+                "a new gesture starts fresh"
+            );
+        }
+    }
 }
 
 /// A page that scrolls, with a canvas taking pinches at its top left.

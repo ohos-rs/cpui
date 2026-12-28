@@ -106,9 +106,16 @@ fn paint_range<A: App>(
             continue;
         }
         let has_inner = i + 1 < node.end as usize || !matches!(ctx.elements[i], Content::Box);
-        if node.style.clip && node.style.radius.max() > 0.0 && has_inner {
+        let rounded = node.style.clip && node.style.radius.max() > 0.0;
+        if rounded && has_inner {
+            // Its children are drawn inside its corners, so they are not visited on their own.
             paint_rounded_clip(ctx, frame, app, layer, i);
             i = node.end as usize;
+            continue;
+        }
+        // A partial redraw skips what it cannot reach; the children are visited on their own.
+        if !frame.damaged(seen.inset(-2.0, -2.0)) {
+            i += 1;
             continue;
         }
         in_place(ctx, frame, i, |frame, rect, clip| {
@@ -130,6 +137,29 @@ fn in_place(
     let run = |frame: &mut Frame<'_>| {
         let rect = ctx.tree.nodes[i].rect;
         let ((x, y), shift) = ctx.tree.drawn[i];
+        let t = ctx.tree.transform_of(i);
+        if !t.is_identity() {
+            let w_scale = frame.scale();
+            let eff_scale = w_scale * t.scale;
+            let tx_px = t.x * w_scale + shift.0 as f32;
+            let ty_px = t.y * w_scale + shift.1 as f32;
+            let shift_x = round_half_up(tx_px) as i32;
+            let shift_y = round_half_up(ty_px) as i32;
+            let rem_x = (tx_px - shift_x as f32) / eff_scale;
+            let rem_y = (ty_px - shift_y as f32) / eff_scale;
+            let clip = ctx.clips_px[i];
+            let (x0, y0, x1, y1) = clip;
+            let local_rect = Rect::new(x + rem_x, y + rem_y, rect.w, rect.h);
+            let within = Rect::new(
+                (x0 - shift_x) as f32 / eff_scale,
+                (y0 - shift_y) as f32 / eff_scale,
+                (x1 - x0) as f32 / eff_scale,
+                (y1 - y0) as f32 / eff_scale,
+            );
+            return frame.transformed(eff_scale, (shift_x, shift_y), clip, |f| {
+                paint(f, local_rect, within)
+            });
+        }
         if shift == (0, 0) {
             return paint(frame, rect, ctx.clips[i]);
         }
@@ -169,16 +199,24 @@ fn paint_rounded_clip<A: App>(
     let node = &ctx.tree.nodes[i];
     let style = &node.style;
     let scale = frame.scale();
+    let inside = ring_inside(ctx, i);
     if style.has_outset() {
         in_place(ctx, frame, i, |frame, rect, clip| {
-            decorate_outer(frame, style, boxed(style, rect, scale), clip, false)
+            let rect = boxed(style, rect, frame.scale());
+            decorate_outer(frame, style, rect, clip, inside)
         });
     }
-    let ((x, y), shift) = ctx.tree.drawn[i];
-    let unscrolled = Rect::new(x, y, node.rect.w, node.rect.h);
     let border = style.border.filter(|&(w, c)| w > 0.0 && c.a > 0.0);
-    let outer = boxed(style, unscrolled, scale);
-    frame.within_rounded(outer, style.radius, shift, ctx.clips_px[i], |frame| {
+    let t = ctx.tree.transform_of(i);
+    let (outer, radius, shift) = if t.is_identity() {
+        let ((x, y), shift) = ctx.tree.drawn[i];
+        let unscrolled = Rect::new(x, y, node.rect.w, node.rect.h);
+        (boxed(style, unscrolled, scale), style.radius, shift)
+    } else {
+        let outer = boxed(style, t.rect(node.rect), scale);
+        (outer, style.radius.map(|r| r * t.scale), (0, 0))
+    };
+    frame.within_rounded(outer, radius, shift, ctx.clips_px[i], |frame| {
         let filled = style.background.is_some() || style.gradient.is_some();
         if filled || !matches!(ctx.elements[i], Content::Box) {
             in_place(ctx, frame, i, |frame, rect, clip| {
@@ -186,7 +224,7 @@ fn paint_rounded_clip<A: App>(
                     frame.rect_clipped(rect, 0.0, bg, clip);
                 }
                 if let Some(gradient) = style.gradient {
-                    let w = solid_width(style, scale);
+                    let w = solid_width(style, frame.scale());
                     let (stops, n) = gradient.stops();
                     let inner = rect.inset(w, w);
                     frame.fill_gradient(inner, 0.0, gradient.shape, &stops[..n], clip);
@@ -195,17 +233,24 @@ fn paint_rounded_clip<A: App>(
             });
         }
         paint_range(ctx, frame, app, layer, i + 1, node.end as usize);
-        if let Some((w, color)) = border {
-            let w = line_width(w, scale);
+        if border.is_some() || inside {
             in_place(ctx, frame, i, |frame, rect, clip| {
-                let rect = boxed(style, rect, scale);
-                match style.border_style {
-                    BorderStyle::Solid => {
-                        paint_clipped_border(frame, rect, style.radius, w, color, clip)
+                // Under a subtree scale the frame's scale is the display scale times it.
+                let scale = frame.scale();
+                if let Some((w, color)) = border {
+                    let w = line_width(w, scale);
+                    let rect = boxed(style, rect, scale);
+                    match style.border_style {
+                        BorderStyle::Solid => {
+                            paint_clipped_border(frame, rect, style.radius, w, color, clip)
+                        }
+                        broken => {
+                            paint_broken_border(frame, rect, style.radius, (w, color, broken), clip)
+                        }
                     }
-                    broken => {
-                        paint_broken_border(frame, rect, style.radius, (w, color, broken), clip)
-                    }
+                }
+                if inside {
+                    paint_inset_ring(frame, style, rect, clip);
                 }
             });
         }
@@ -262,46 +307,72 @@ fn paint_node<A: App>(
             let face = *font;
             let whole = &ctx.strings[text.start as usize..text.end as usize];
             let mut paragraphs = crate::wrap::Paragraphs::new(whole);
-            let mut dir_of = |a: u32| paragraphs.dir((a - text.start) as usize);
-            // Selection background of the line `s` at byte `a` of `strings`, top left `(x, top)`.
+            // Selection background of the line at byte `a` of `strings`, top left `(x, top)`.
             let selected = (text.start + selection.start, text.start + selection.end);
             let m = frame.metrics(face);
             let line = metrics.line;
-            let highlight = |frame: &mut Frame<'_>, (a, s): (u32, &str), dir, x: f32, top: f32| {
-                let lo = selected.0.max(a) as usize - a as usize;
-                let hi = (selected.1.min(a + s.len() as u32)).saturating_sub(a) as usize;
-                if lo < hi {
-                    let (bands, n) = spans(frame, face, s, dir, lo..hi);
-                    for &(x1, x2) in &bands[..n] {
-                        let band = Rect::new(x + x1, top, x2 - x1, line);
-                        frame.rect_clipped(band, 0.0, theme.selection, clip);
-                    }
-                }
-            };
             // Draws the line `(a, b)` of `strings` at `top` and `baseline`, ending with an
             // ellipsis if `ends`: at the text's end, so on the left for right-to-left.
             let mut draw = |frame: &mut Frame<'_>, (a, b): (u32, u32), top, baseline, ends| {
                 let s = &ctx.strings[a as usize..b as usize];
-                let dir = dir_of(a);
+                let para = paragraphs.range((a - text.start) as usize);
+                let para = text.start as usize + para.start..text.start as usize + para.end;
+                let dir = paragraphs.dir((a - text.start) as usize);
+                // The row as part of its paragraph, when it lies in one and that is short enough:
+                // it then keeps the order the rest of the paragraph gives its letters.
+                let within = para.start <= a as usize && b as usize <= para.end;
+                let row = match within && para.len() <= crate::wrap::PARAGRAPH_LIMIT {
+                    true => Some((
+                        &ctx.strings[para.clone()],
+                        a as usize - para.start..b as usize - para.start,
+                    )),
+                    false => None,
+                };
+                let marker = match ends {
+                    true => frame.measure(face, crate::wrap::ELLIPSIS),
+                    false => 0.0,
+                };
                 let (left, text_left) = crate::wrap::label_offsets(
                     *align,
                     inner.w,
                     dir,
-                    ends,
-                    face,
-                    s,
-                    |font, text, dir| match dir {
-                        Some(dir) => frame.measure_line(font, text, dir),
-                        None => frame.measure(font, text),
+                    || match row.clone() {
+                        Some(row) => frame.measure_row(face, row, dir),
+                        None => match (face.letter_spacing != 0.0).then_some(dir) {
+                            Some(dir) => frame.measure_line(face, s, dir),
+                            None => frame.measure(face, s),
+                        },
                     },
+                    marker,
                 );
                 let text_left = inner.x + text_left;
                 let ell = crate::wrap::ELLIPSIS;
                 if ends && dir.is_rtl() {
                     frame.text(face, (inner.x + left, baseline), ell, *color, clip);
                 }
-                highlight(frame, (a, s), dir, text_left, top);
-                let end = frame.text_line(face, (text_left, baseline), s, dir, *color, clip);
+                let (lo, hi) = (selected.0.max(a), selected.1.min(a + s.len() as u32));
+                if lo < hi {
+                    let (bands, n) = match row.clone() {
+                        Some(row) => spans_row(
+                            frame,
+                            face,
+                            row,
+                            dir,
+                            (lo as usize - para.start)..(hi as usize - para.start),
+                        ),
+                        None => spans(frame, face, s, dir, (lo - a) as usize..(hi - a) as usize),
+                    };
+                    for &(x1, x2) in &bands[..n] {
+                        let band = Rect::new(text_left + x1, top, x2 - x1, line);
+                        frame.rect_clipped(band, 0.0, theme.selection, clip);
+                    }
+                }
+                let end = match row {
+                    Some(row) => {
+                        frame.text_row(face, (text_left, baseline), row, dir, *color, clip)
+                    }
+                    None => frame.text_line(face, (text_left, baseline), s, dir, *color, clip),
+                };
                 if ends && !dir.is_rtl() {
                     frame.text(face, (end, baseline), ell, *color, clip);
                 }
@@ -315,15 +386,20 @@ fn paint_node<A: App>(
             } else {
                 let advance = metrics.advance;
                 let mut baseline = baseline_of(frame, inner.y, &m, line);
+                let pad = (2.0 * ctx.scale / frame.scale()).max(2.0);
                 for (i, &bytes) in lines.iter().enumerate() {
                     let top = inner.y + i as f32 * advance;
-                    draw(
-                        frame,
-                        bytes,
-                        top,
-                        baseline,
-                        *ellipsis && i + 1 == lines.len(),
-                    );
+                    // A line outside what is redrawn goes without shaping.
+                    let row = Rect::new(clip.x, top, clip.w, line);
+                    if frame.damaged(row.inset(-pad, -pad)) {
+                        draw(
+                            frame,
+                            bytes,
+                            top,
+                            baseline,
+                            *ellipsis && i + 1 == lines.len(),
+                        );
+                    }
                     baseline += advance;
                 }
             }
@@ -340,6 +416,7 @@ fn paint_node<A: App>(
             advance,
             placeholder,
             focused,
+            caret,
             size,
             mono,
         } => {
@@ -359,7 +436,6 @@ fn paint_node<A: App>(
             let strings = &ctx.strings;
             let lines = &ctx.input_lines[lines.start as usize..lines.end as usize];
             let sel = text.start + selection.start..text.start + selection.end;
-            let x0 = inner.x - scroll.0;
             let value = &strings[text.start as usize..text.end as usize];
             let mut paragraphs = crate::wrap::Paragraphs::new(value);
             for (i, &(a, b)) in lines.iter().enumerate() {
@@ -370,6 +446,20 @@ fn paint_node<A: App>(
                 let baseline = baseline_of(frame, top, &m, line);
                 let s = &strings[a as usize..b as usize];
                 let dir = paragraphs.dir((a - text.start) as usize);
+                // A line starts where its direction puts it: flush left running left to right,
+                // and inset from the left when right to left, as plain text is.
+                let left = match dir.is_rtl() {
+                    true => {
+                        let used = frame.measure_line(face, s, dir);
+                        crate::wrap::align_offset(
+                            crate::style::Align::Start,
+                            (inner.w - used).max(0.0),
+                            dir,
+                        )
+                    }
+                    false => 0.0,
+                };
+                let x0 = inner.x + left - scroll.0;
                 let highlights = highlights.start as usize..highlights.end as usize;
                 for (range, color) in &ctx.input_highlights[highlights] {
                     let (lo, hi) = (
@@ -398,7 +488,13 @@ fn paint_node<A: App>(
                     if sel.end > b {
                         let tail = *size * 0.3;
                         let end = x0 + frame.caret_x(face, s, dir, s.len());
-                        let x = if dir.is_rtl() { end - tail } else { end };
+                        // The newline follows the line's last character: to its right running
+                        // left to right, and to its left running right to left, where it must
+                        // stay inside the text area rather than fall past its left edge.
+                        let x = match dir.is_rtl() {
+                            true => (end - tail).max(inner.x),
+                            false => end,
+                        };
                         let band = Rect::new(x, top, tail, line);
                         frame.rect_clipped(band, 0.0, theme.selection, area);
                     }
@@ -422,7 +518,7 @@ fn paint_node<A: App>(
                     }
                 }
             }
-            if *focused {
+            if *caret {
                 let y = inner.y + caret_at.1;
                 let bar = Rect::new(
                     inner.x + caret_at.0,
@@ -439,9 +535,12 @@ fn paint_node<A: App>(
             hover,
         } => check(frame, theme, rect, clip, (*checked, *mixed, *hover)),
         Content::Radio { on, hover } => radio(frame, theme, rect, clip, *on, *hover),
-        Content::Switch { on, hover, press } => {
-            switch(frame, theme, rect, clip, (*on, *hover, *press))
-        }
+        Content::Switch {
+            on,
+            hover,
+            press,
+            thumb,
+        } => switch(frame, theme, rect, clip, (*on, *hover, *press), *thumb),
         Content::Drawing { cmds, .. } => {
             let paths = (&ctx.paths, ctx.replay_path);
             for cmd in &ctx.cmds[cmds.start as usize..cmds.end as usize] {
@@ -450,7 +549,7 @@ fn paint_node<A: App>(
         }
         Content::Image(bitmap) => {
             // Drawn smaller, the copy averaged to the size.
-            let bitmap = ctx.images.get(bitmap, inner, ctx.scale).unwrap_or(bitmap);
+            let bitmap = ctx.images.get(bitmap, inner, frame.scale()).unwrap_or(bitmap);
             let (w, h) = bitmap.size();
             frame.pixels_scaled(inner, w, h, bitmap.rgba(), visible);
         }
@@ -460,7 +559,14 @@ fn paint_node<A: App>(
         }
     }
     // Over what the node draws, such as a canvas's own hover fill.
-    if let Some((w, color)) = style.ring.filter(|_| inside) {
+    if inside {
+        paint_inset_ring(frame, style, rect, clip);
+    }
+}
+
+/// Strokes the ring of `style` inside the box at `rect`.
+fn paint_inset_ring(frame: &mut Frame<'_>, style: &Style, rect: Rect, clip: Rect) {
+    if let Some((w, color)) = style.ring {
         let middle = boxed(style, rect, frame.scale()).inset(w / 2.0, w / 2.0);
         let path = Stroke::rounded_rect(middle, style.radius.map(|r| (r - w / 2.0).max(0.0)));
         frame.stroke(&path, w, color, clip);
@@ -482,7 +588,9 @@ fn ring_inside(ctx: &Context, i: usize) -> bool {
         parent => window.intersect(ctx.clips[parent as usize]),
     };
     // Where it is laid out, which drawing may shift while scrolling.
-    let laid = node.rect;
+    let t = ctx.tree.transform_of(i);
+    let laid = t.rect(node.rect);
+    let w = w * t.scale;
     let outer = laid.inset(-w, -w);
     let room = laid.w >= 4.0 * w && laid.h >= 4.0 * w;
     let cut = outer.x < shown.x
@@ -784,6 +892,7 @@ fn switch(
     rect: Rect,
     clip: Rect,
     (on, hover, press): (f32, f32, f32),
+    thumb: Color,
 ) {
     // The track deepens under the pointer.
     let off = theme.border_strong.mix(theme.muted_foreground, 0.3 * hover);
@@ -796,9 +905,7 @@ fn switch(
     frame.within(clip, |f| {
         f.shadow(knob, d / 2.0, 2.0, 1.0, Color::hex(0).alpha(0.18), None)
     });
-    // White on the neutral track; on the accent it takes the accent's text color for contrast.
-    let color = Color::hex(0xffffff).mix(theme.accent_foreground, on);
-    frame.rect_clipped(knob, d / 2.0, color, clip);
+    frame.rect_clipped(knob, d / 2.0, thumb, clip);
 }
 
 /// Replays `cmd` offset by the canvas origin.
@@ -887,6 +994,25 @@ pub(crate) fn spans(
     let mut bands = [(0.0, 0.0); SPANS];
     let mut n = 0;
     frame.selection_spans(face, s, dir, range, |x1, x2| {
+        if n < SPANS {
+            bands[n] = (x1, x2);
+            n += 1;
+        }
+    });
+    (bands, n)
+}
+
+/// Returns the selection's x spans in a row `row` of the paragraph `text`, at most [`SPANS`].
+pub(crate) fn spans_row(
+    frame: &mut Frame<'_>,
+    face: Font,
+    (text, row): (&str, std::ops::Range<usize>),
+    dir: Direction,
+    range: std::ops::Range<usize>,
+) -> ([(f32, f32); SPANS], usize) {
+    let mut bands = [(0.0, 0.0); SPANS];
+    let mut n = 0;
+    frame.selection_spans_row(face, (text, row), dir, range, |x1, x2| {
         if n < SPANS {
             bands[n] = (x1, x2);
             n += 1;
@@ -993,4 +1119,50 @@ pub(crate) fn baseline_in(m: &cpui_render::Metrics, line: f32) -> f32 {
         // A font without capitals: the middle of its ascent and descent.
         false => (line - m.ascent - m.descent) / 2.0 + m.ascent,
     }
+}
+
+/// Outlines the focused widget and names it by id, role and bounds, over the frame it was drawn
+/// in.
+pub(crate) fn inspect(ctx: &Context, frame: &mut Frame<'_>) {
+    let Some(id) = ctx.focus else {
+        return;
+    };
+    let Some((rect, _)) = ctx.rects_of(id) else {
+        return;
+    };
+    let clip = frame.bounds();
+    let rect = rect.intersect(clip);
+    if rect.w <= 0.0 || rect.h <= 0.0 {
+        return;
+    }
+    let accent = ctx.theme.accent;
+    let width = 1.5;
+    for edge in [
+        Rect::new(rect.x, rect.y, rect.w, width),
+        Rect::new(rect.x, rect.bottom() - width, rect.w, width),
+        Rect::new(rect.x, rect.y, width, rect.h),
+        Rect::new(rect.right() - width, rect.y, width, rect.h),
+    ] {
+        frame.rect_clipped(edge, 0.0, accent, clip);
+    }
+    let role = ctx.role_of(id).map_or_else(|| "unknown".to_owned(), |role| format!("{role:?}"));
+    let face = Font::ui(11.0);
+    let m = frame.metrics(face);
+    let text = format!(
+        "{id:?} {role} {:.0}×{:.0} at {:.0},{:.0}",
+        rect.w, rect.h, rect.x, rect.y
+    );
+    let text_width = frame.measure_line(face, &text, Direction::Ltr);
+    let height = m.ascent + m.descent;
+    let top = (rect.y - height - 4.0).max(clip.y);
+    let band = Rect::new(rect.x, top, text_width + 6.0, height + 4.0);
+    frame.rect_clipped(band, 3.0, ctx.theme.foreground, clip);
+    frame.text_line(
+        face,
+        (rect.x + 3.0, top + 2.0 + m.ascent),
+        &text,
+        Direction::Ltr,
+        ctx.theme.background,
+        clip,
+    );
 }

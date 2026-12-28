@@ -16,8 +16,8 @@
 
 ```toml
 [dependencies]
-cpui = "0.3.0"
-cpui-notify = "0.3.0"
+cpui = "0.4.3"
+cpui-notify = "0.4.3"
 ```
 
 用 `ui.waker()` 返回的唤醒器创建一个 `Notifications`，保存在应用中。用户点击通知时，唤醒器会请求新的一帧。创建可能失败，例如 Linux 上没有通知服务时，因此保留这个错误，用来说明为什么没有通知：

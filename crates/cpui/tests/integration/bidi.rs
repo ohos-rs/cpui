@@ -147,6 +147,37 @@ fn horizontal_arrows_skip_duplicate_visual_positions_in_mixed_text() {
 }
 
 #[test]
+fn a_right_to_left_input_places_its_line_at_the_right() {
+    let mut harness = page("שלום");
+    harness.focus_input();
+    let input = harness.only(Role::TextInput).rect();
+    // The line is inset from the left as plain text is, so the caret at the logical start, drawn
+    // at the line's far end, sits at the input's right edge rather than after a few glyphs.
+    let (x, _) = harness.drawn();
+    assert!(
+        x > input.x + input.w * 0.75,
+        "the caret is drawn at {x}, in an input spanning {}..{}",
+        input.x,
+        input.right()
+    );
+}
+
+#[test]
+fn a_left_to_right_line_of_an_input_starts_at_the_left() {
+    let mut harness = page("hello");
+    harness.focus_input();
+    let input = harness.only(Role::TextInput).rect();
+    harness.key(Key::Home);
+    let (x, _) = harness.drawn();
+    assert!(
+        x < input.x + input.w * 0.25,
+        "the caret is drawn at {x}, in an input spanning {}..{}",
+        input.x,
+        input.right()
+    );
+}
+
+#[test]
 fn right_can_cross_a_soft_wrap_in_right_to_left_text() {
     let text = "א".repeat(44);
     let mut harness = page(&text);

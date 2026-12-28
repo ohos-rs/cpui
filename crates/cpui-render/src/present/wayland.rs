@@ -1,12 +1,14 @@
-//! Presentation of a window that keeps per-pixel alpha on Wayland.
+//! Presentation of Wayland windows through `wl_shm` buffers.
 //!
-//! `softbuffer` presents `Xrgb8888` buffers on Wayland, which carry no alpha. When a window keeps
-//! per-pixel alpha, this presenter attaches premultiplied `Argb8888` `wl_shm` buffers directly to
-//! the window's `wl_surface` on a private Wayland event queue.
+//! This presenter attaches opaque `Xrgb8888` or premultiplied `Argb8888` buffers directly to the
+//! window's `wl_surface` on a private Wayland event queue. Rows are padded to a multiple of 256
+//! bytes: some compositor and driver paths, such as `KWin` with nouveau, read shared-memory
+//! buffers at an aligned pitch and shear frames whose stride is not. It also owns buffer creation
+//! and ages, so a resize never reuses an age from a buffer of a different size.
 //!
-//! `softbuffer` does the same in its development version, with an alpha mode, but no release has it
-//! yet. Once one does, this module goes and `softbuffer` presents alpha as it does on the other
-//! platforms.
+//! [`softbuffer`](softbuffer) 0.4.8 presents opaque Wayland buffers with a tight row stride and
+//! keeps the buffer age across a resize; this module replaces it on Wayland until an upstream
+//! release does both.
 
 // Scope: this module. Every `unsafe` block has a `// SAFETY:` comment.
 #![allow(unsafe_code)]
@@ -37,7 +39,18 @@ use crate::region::Region;
 /// hold two buffers during resize or animation).
 const MAX_SLOTS: usize = 3;
 
-/// One `wl_shm` `Argb8888` buffer and its memory mapping.
+/// Row alignment in bytes. 256 covers 64-byte cache lines and is what Firefox uses for its
+/// Wayland shared-memory buffers.
+const STRIDE_ALIGN: usize = 256;
+
+/// Bytes per row, rounded up to a multiple of [`STRIDE_ALIGN`].
+fn row_stride(width: u32) -> Option<u32> {
+    let bytes = (width as usize).checked_mul(4)?;
+    let aligned = (bytes.checked_add(STRIDE_ALIGN - 1)? / STRIDE_ALIGN) * STRIDE_ALIGN;
+    u32::try_from(aligned).ok()
+}
+
+/// One `wl_shm` buffer and its memory mapping.
 struct Slot {
     buffer: WlBuffer,
     pool: WlShmPool,
@@ -45,6 +58,9 @@ struct Slot {
     _file: File,
     width: u32,
     height: u32,
+    /// Bytes per row, padded to [`STRIDE_ALIGN`].
+    stride: u32,
+    format: wl_shm::Format,
     /// `true` between `wl_surface.commit` and `wl_buffer.release`.
     busy: Arc<AtomicBool>,
     /// Frames elapsed since this slot was last presented (`0` = fresh / unknown).
@@ -52,15 +68,21 @@ struct Slot {
 }
 
 impl Slot {
-    fn new(shm: &WlShm, qh: &QueueHandle<State>, width: u32, height: u32) -> Option<Self> {
-        let stride = width.checked_mul(4)?;
-        let size = stride.checked_mul(height)?;
+    fn new(
+        shm: &WlShm,
+        qh: &QueueHandle<State>,
+        width: u32,
+        height: u32,
+        format: wl_shm::Format,
+    ) -> Option<Self> {
+        let stride = row_stride(width)?;
+        let size = (stride as usize).checked_mul(height as usize)?;
         let size_i32 = i32::try_from(size).ok()?;
         let width_i32 = i32::try_from(width).ok()?;
         let height_i32 = i32::try_from(height).ok()?;
         let stride_i32 = i32::try_from(stride).ok()?;
 
-        let file = create_shm_file(u64::from(size))?;
+        let file = create_shm_file(size as u64)?;
         // SAFETY: `file` is a newly created private anonymous memfd sized to `size` bytes; no
         // other process mutates it while we write, and the Wayland compositor only reads it after
         // `wl_surface.commit` until `wl_buffer.release` clears `busy`.
@@ -72,7 +94,7 @@ impl Slot {
             width_i32,
             height_i32,
             stride_i32,
-            wl_shm::Format::Argb8888,
+            format,
             qh,
             busy.clone(),
         );
@@ -83,18 +105,29 @@ impl Slot {
             _file: file,
             width,
             height,
+            stride,
+            format,
             busy,
             age: 0,
         })
     }
 
+    fn fits(&self, width: u32, height: u32, format: wl_shm::Format) -> bool {
+        self.width == width && self.height == height && self.format == format
+    }
+
+    fn stride_pixels(&self) -> usize {
+        self.stride as usize / 4
+    }
+
     fn pixels_mut(&mut self) -> &mut [u32] {
-        let len = (self.width as usize) * (self.height as usize);
+        let len = self.stride_pixels() * (self.height as usize);
         let ptr = self.mmap.as_mut_ptr().cast::<u32>();
         debug_assert!(ptr.is_aligned());
         debug_assert!(self.mmap.len() >= len * size_of::<u32>());
         // SAFETY: `mmap` is page-aligned (thus 4-byte aligned for `u32`), has length at least
-        // `width * height * 4`, and is exclusively borrowed through `&mut self` while `!busy`.
+        // `stride * height`, and is exclusively borrowed through `&mut self` while `!busy`. The
+        // padding between rows is left untouched by the canvas.
         unsafe { std::slice::from_raw_parts_mut(ptr, len) }
     }
 }
@@ -106,8 +139,8 @@ impl Drop for Slot {
     }
 }
 
-/// Presents premultiplied `Argb8888` frames to a Wayland `wl_surface`.
-pub(crate) struct WaylandAlpha {
+/// Presents opaque `Xrgb8888` or premultiplied `Argb8888` frames through `wl_shm`.
+pub(crate) struct WaylandShm {
     slots: Vec<Slot>,
     shm: WlShm,
     surface: WlSurface,
@@ -115,12 +148,13 @@ pub(crate) struct WaylandAlpha {
     connection: Connection,
     width: u32,
     height: u32,
+    format: wl_shm::Format,
     /// Kept last so every Wayland proxy and buffer drops while the foreign `wl_display` and
     /// `wl_surface` are still alive.
     _window: Arc<Window>,
 }
 
-impl WaylandAlpha {
+impl WaylandShm {
     /// Connects to `window`'s Wayland display and binds `wl_shm`. Returns `None` if `window` is
     /// not a Wayland window or `wl_shm` is unavailable.
     pub(crate) fn new(window: &Arc<Window>, width: u32, height: u32) -> Option<Self> {
@@ -149,6 +183,7 @@ impl WaylandAlpha {
             connection,
             width: width.max(1),
             height: height.max(1),
+            format: wl_shm::Format::Xrgb8888,
             _window: window.clone(),
         })
     }
@@ -165,29 +200,41 @@ impl WaylandAlpha {
         }
     }
 
-    /// Draws into an idle `Argb8888` buffer and commits it to the Wayland surface.
+    /// Chooses `Argb8888` for a window that keeps alpha and `Xrgb8888` otherwise.
+    pub(crate) fn set_transparent(&mut self, transparent: bool) {
+        let format = if transparent {
+            wl_shm::Format::Argb8888
+        } else {
+            wl_shm::Format::Xrgb8888
+        };
+        if self.format != format {
+            self.format = format;
+            // Idle buffers keep the old format; busy ones are dropped once released.
+            self.slots.retain(|slot| slot.busy.load(Ordering::Acquire));
+        }
+    }
+
+    /// Draws into an idle buffer and commits it to the Wayland surface.
     pub(crate) fn frame(
         &mut self,
         paint: impl FnOnce(Canvas<'_>, Option<u32>) -> Option<Region>,
     ) -> bool {
         let _ = self.queue.dispatch_pending(&mut State);
-        // Reclaim any old-size buffers that the compositor has finished reading.
-        let (width, height) = (self.width, self.height);
-        self.slots.retain(|slot| {
-            (slot.width == width && slot.height == height) || slot.busy.load(Ordering::Acquire)
-        });
+        self.reclaim();
 
-        let Some(index) = self.pick_slot(width, height) else {
+        let Some(index) = self.pick_slot() else {
             return false;
         };
+        let (width, height) = (self.width, self.height);
 
         let age = self.slots[index].age;
+        let stride = self.slots[index].stride_pixels();
         let painted = paint(
             Canvas::new(
                 self.slots[index].pixels_mut(),
                 width as usize,
                 height as usize,
-                width as usize,
+                stride,
             ),
             (age > 0).then_some(age),
         );
@@ -231,27 +278,31 @@ impl WaylandAlpha {
         true
     }
 
-    /// Finds an idle slot matching `(width, height)`, allocating a new one up to [`MAX_SLOTS`].
-    fn pick_slot(&mut self, width: u32, height: u32) -> Option<usize> {
+    /// Drops idle buffers that no longer match the current size or format; busy ones are dropped
+    /// once released on a later frame.
+    fn reclaim(&mut self) {
+        let (width, height, format) = (self.width, self.height, self.format);
+        self.slots
+            .retain(|slot| slot.fits(width, height, format) || slot.busy.load(Ordering::Acquire));
+    }
+
+    /// Finds an idle slot for the current size and format, allocating a new one up to
+    /// [`MAX_SLOTS`].
+    fn pick_slot(&mut self) -> Option<usize> {
+        let (width, height, format) = (self.width, self.height, self.format);
         for again in [false, true] {
             if again {
-                // All slots are still held by the compositor: flush and dispatch once to see
-                // if any `wl_buffer.release` has arrived, and reclaim any released old-size
-                // buffers.
+                // All slots are still held by the compositor: dispatch once to see if any
+                // `wl_buffer.release` has arrived, then reclaim released old buffers.
                 let _ = self.queue.roundtrip(&mut State);
-                self.slots.retain(|slot| {
-                    (slot.width == width && slot.height == height)
-                        || slot.busy.load(Ordering::Acquire)
-                });
+                self.reclaim();
             }
-            let idle = |s: &Slot| {
-                s.width == width && s.height == height && !s.busy.load(Ordering::Acquire)
-            };
+            let idle = |s: &Slot| s.fits(width, height, format) && !s.busy.load(Ordering::Acquire);
             if let Some(i) = self.slots.iter().position(idle) {
                 return Some(i);
             }
             if self.slots.len() < MAX_SLOTS {
-                let slot = Slot::new(&self.shm, &self.queue.handle(), width, height)?;
+                let slot = Slot::new(&self.shm, &self.queue.handle(), width, height, format)?;
                 self.slots.push(slot);
                 return Some(self.slots.len() - 1);
             }
@@ -260,7 +311,7 @@ impl WaylandAlpha {
     }
 }
 
-impl Drop for WaylandAlpha {
+impl Drop for WaylandShm {
     fn drop(&mut self) {
         self.slots.clear();
         if self.shm.version() >= 2 {
@@ -348,5 +399,19 @@ impl Dispatch<WlBuffer, Arc<AtomicBool>> for State {
         if matches!(event, wl_buffer::Event::Release) {
             busy.store(false, Ordering::Release);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::row_stride;
+
+    #[test]
+    fn rows_align_to_256_bytes() {
+        assert_eq!(row_stride(1), Some(256));
+        assert_eq!(row_stride(64), Some(256));
+        assert_eq!(row_stride(65), Some(512));
+        assert_eq!(row_stride(1366), Some(5632));
+        assert_eq!(row_stride(u32::MAX), None);
     }
 }

@@ -94,6 +94,87 @@ pub(crate) const FLOAT_GAP: f32 = 4.0;
 
 pub(crate) const NONE: u32 = u32::MAX;
 
+/// Bounds of a subtree scale factor; values outside are clamped, and non-positive or non-finite
+/// values fall back to 1.
+pub(crate) const MIN_SCALE: f32 = 0.05;
+pub(crate) const MAX_SCALE: f32 = 16.0;
+
+/// Keeps a subtree scale factor finite and within [`MIN_SCALE`]..=[`MAX_SCALE`].
+pub(crate) fn sanitize_scale(factor: f32) -> f32 {
+    if factor.is_finite() && factor > 0.0 {
+        factor.clamp(MIN_SCALE, MAX_SCALE)
+    } else {
+        1.0
+    }
+}
+
+/// Replaces a non-finite translation offset with 0.
+pub(crate) fn sanitize_translate(offset: f32) -> f32 {
+    if offset.is_finite() { offset } else { 0.0 }
+}
+
+/// Replaces a non-positive or non-finite grid track stretch weight with 1.
+fn sanitize_weight(weight: f32) -> f32 {
+    if weight.is_finite() && weight > 0.0 {
+        weight
+    } else {
+        1.0
+    }
+}
+
+/// An axis-aligned 2D scale and translation mapping local logical coordinates to another space:
+/// `x' = x * scale + x_offset`, `y' = y * scale + y_offset`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Transform {
+    pub(crate) scale: f32,
+    pub(crate) x: f32,
+    pub(crate) y: f32,
+}
+
+impl Default for Transform {
+    fn default() -> Transform {
+        Transform::IDENTITY
+    }
+}
+
+impl Transform {
+    pub(crate) const IDENTITY: Transform = Transform {
+        scale: 1.0,
+        x: 0.0,
+        y: 0.0,
+    };
+
+    pub(crate) fn is_identity(self) -> bool {
+        self.scale == 1.0 && self.x == 0.0 && self.y == 0.0
+    }
+
+    pub(crate) fn point(self, (x, y): (f32, f32)) -> (f32, f32) {
+        (self.x + x * self.scale, self.y + y * self.scale)
+    }
+
+    pub(crate) fn inverse_point(self, (x, y): (f32, f32)) -> (f32, f32) {
+        ((x - self.x) / self.scale, (y - self.y) / self.scale)
+    }
+
+    pub(crate) fn rect(self, rect: Rect) -> Rect {
+        Rect::new(
+            self.x + rect.x * self.scale,
+            self.y + rect.y * self.scale,
+            rect.w * self.scale,
+            rect.h * self.scale,
+        )
+    }
+
+    pub(crate) fn inverse_rect(self, rect: Rect) -> Rect {
+        Rect::new(
+            (rect.x - self.x) / self.scale,
+            (rect.y - self.y) / self.scale,
+            rect.w / self.scale,
+            rect.h / self.scale,
+        )
+    }
+}
+
 /// A column of two-child rows sharing a label column, or the row itself.
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum PairLayout {
@@ -134,6 +215,9 @@ pub(crate) struct Node {
     min_w: f32,
     /// Floating: takes no space in the parent.
     pub(crate) float: Option<Place>,
+    /// A float at a point such as the pointer: it opens up or left of the point when down or right
+    /// runs short, so the point stays on a corner.
+    pub(crate) at_pointer: bool,
     /// Pinned: takes no space and does not scroll.
     pub(crate) pin: Option<Pin>,
     /// Ends the line before it in a row that wraps. It is also absolute, so takes no space.
@@ -141,6 +225,12 @@ pub(crate) struct Node {
     line: u32,
     /// Content top to first baseline; negative without text.
     baseline: f32,
+    /// Index in [`Tree::child_transforms`], or [`NONE`] when children share the parent's space.
+    pub(crate) child_transform: u32,
+    /// Range `(start, len)` in [`Tree::grid_weights`] for column stretch factors, or `(0, 0)`.
+    col_weights: (u32, u32),
+    /// Range `(start, len)` in [`Tree::grid_weights`] for row stretch factors, or `(0, 0)`.
+    row_weights: (u32, u32),
 }
 
 impl Node {
@@ -188,6 +278,13 @@ pub(crate) struct Tree {
     /// the whole physical pixels its scroll areas move it by. `rect` is both put together, so
     /// scrolled content covers the same pixels, moved, at any scale, and they can be copied.
     pub(crate) drawn: Vec<((f32, f32), (i32, i32))>,
+    /// Per-container child transforms, indexed by [`Node::child_transform`].
+    pub(crate) child_transforms: Vec<Transform>,
+    /// Accumulated local-to-window transform per node; empty when no container transforms its
+    /// children.
+    pub(crate) transforms: Vec<Transform>,
+    /// Sanitized grid column and row stretch weights, referenced by node ranges.
+    grid_weights: Vec<f32>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -209,6 +306,82 @@ impl Tree {
     pub(crate) fn clear(&mut self) {
         self.nodes.clear();
         self.open.clear();
+        self.child_transforms.clear();
+        self.transforms.clear();
+        self.grid_weights.clear();
+    }
+
+    /// Stores sanitized grid track weights and returns their `(start, len)` range.
+    pub(crate) fn push_grid_weights(&mut self, weights: &[f32]) -> (u32, u32) {
+        if weights.is_empty() {
+            return (0, 0);
+        }
+        let start = self.grid_weights.len() as u32;
+        self.grid_weights.extend(weights.iter().map(|&w| sanitize_weight(w)));
+        (start, weights.len() as u32)
+    }
+
+    /// Attaches column and row stretch weight ranges to `index`.
+    pub(crate) fn set_grid_weights(&mut self, index: u32, cols: (u32, u32), rows: (u32, u32)) {
+        let node = &mut self.nodes[index as usize];
+        node.col_weights = cols;
+        node.row_weights = rows;
+    }
+
+    fn grid_weight(&self, (start, len): (u32, u32), index: u32) -> f32 {
+        if index < len {
+            self.grid_weights[(start + index) as usize]
+        } else {
+            1.0
+        }
+    }
+
+    fn weight_sum(&self, range: (u32, u32), indices: std::ops::Range<u32>) -> f32 {
+        if range.1 == 0 {
+            (indices.end - indices.start) as f32
+        } else {
+            indices.map(|k| self.grid_weight(range, k)).sum()
+        }
+    }
+
+    /// Sets the 2D transform applied to the children of `index`.
+    pub(crate) fn set_child_transform(&mut self, index: u32, transform: Transform) {
+        if transform.is_identity() {
+            return;
+        }
+        let slot = self.child_transforms.len() as u32;
+        self.child_transforms.push(transform);
+        self.nodes[index as usize].child_transform = slot;
+    }
+
+    /// The transform applied to the children of node `index`, if any.
+    pub(crate) fn child_transform_of(&self, index: usize) -> Option<Transform> {
+        let slot = self.nodes[index].child_transform;
+        (slot != NONE).then(|| self.child_transforms[slot as usize])
+    }
+
+    /// The accumulated local-to-window transform of node `index`.
+    pub(crate) fn transform_of(&self, index: usize) -> Transform {
+        self.transforms.get(index).copied().unwrap_or(Transform::IDENTITY)
+    }
+
+    /// The rectangle of node `index` in window logical coordinates.
+    pub(crate) fn window_rect(&self, index: usize) -> Rect {
+        self.transform_of(index).rect(self.nodes[index].rect)
+    }
+
+    /// Maps `rect` from `parent`'s child coordinate space into `parent`'s own coordinate space.
+    pub(crate) fn child_to_parent(&self, parent: usize, rect: Rect) -> Rect {
+        let Some(t) = self.child_transform_of(parent) else {
+            return rect;
+        };
+        let p = &self.nodes[parent];
+        Rect::new(
+            p.rect.x + p.style.padding.left + t.x + rect.x * t.scale,
+            p.rect.y + p.style.padding.top + t.y + rect.y * t.scale,
+            rect.w * t.scale,
+            rect.h * t.scale,
+        )
     }
 
     /// The children of node `i` that take space in it.
@@ -246,10 +419,14 @@ impl Tree {
             min_content: 0.0,
             min_w: 0.0,
             float: None,
+            at_pointer: false,
             pin: None,
             breaks: false,
             line: 0,
             baseline: -1.0,
+            child_transform: NONE,
+            col_weights: (0, 0),
+            row_weights: (0, 0),
         });
         if parent != NONE {
             let p = &mut self.nodes[parent as usize];
@@ -268,6 +445,13 @@ impl Tree {
     pub(crate) fn open_float(&mut self, style: Style, place: Place) -> u32 {
         let index = self.open(style);
         self.nodes[index as usize].float = Some(place);
+        index
+    }
+
+    /// A float whose `place` is a point such as the pointer rather than a position.
+    pub(crate) fn open_pointer_float(&mut self, style: Style, place: Place) -> u32 {
+        let index = self.open_float(style, place);
+        self.nodes[index as usize].at_pointer = true;
         index
     }
 
@@ -323,7 +507,9 @@ impl Tree {
             return node.rect.h;
         }
         let c = &self.nodes[child as usize];
-        let inner = (node.rect.h - top - node.style.padding.bottom).max(0.0);
+        let child_t = self.child_transform_of(n as usize);
+        let child_scale = child_t.map_or(1.0, |t| t.scale);
+        let inner = (node.rect.h - top - node.style.padding.bottom).max(0.0) / child_scale;
         let down = match node.style.direction {
             Direction::Column => {
                 // A column's first child position depends on the total height.
@@ -344,7 +530,8 @@ impl Tree {
                 offset(align, (inner - outer(c, Axis::Y)).max(0.0), 1) + c.style.margin.top
             }
         };
-        top + down + self.baseline_of(child)
+        let offset_y = child_t.map_or(0.0, |t| t.y);
+        top + offset_y + (down + self.baseline_of(child)) * child_scale
     }
 
     #[cfg(test)]
@@ -460,6 +647,8 @@ impl Tree {
                 true => (0.0, true),
                 false => (min_inner, shrink),
             };
+            let child_scale = self.child_transform_of(i).map_or(1.0, |t| t.scale);
+            let (inner, min_inner) = (inner * child_scale, min_inner * child_scale);
             // Aspect ratio sets the content-sized side from the other.
             let ratio = node.style.aspect_ratio.filter(|r| *r > 0.0 && sizing == Sizing::Fit);
             let fixed = match (sizing, ratio, axis) {
@@ -493,7 +682,9 @@ impl Tree {
                 Axis::X => node.style.padding.left + node.style.padding.right,
                 Axis::Y => node.style.padding.top + node.style.padding.bottom,
             };
-            let inner = (get(node.rect, axis) - pad).max(0.0);
+            let child_scale = self.child_transform_of(i).map_or(1.0, |t| t.scale);
+            let transformed = node.child_transform != NONE;
+            let inner = (get(node.rect, axis) - pad).max(0.0) / child_scale;
             if axis == Axis::X {
                 match node.pairs {
                     PairLayout::List { stacked } => {
@@ -518,7 +709,11 @@ impl Tree {
             // Size the unweighted children and total their lengths and weights.
             let (mut fixed, mut weight, mut count) = (0.0f32, 0.0f32, 0u32);
             let window = get(self.nodes[0].rect, axis);
-            let length = get(node.rect, axis);
+            let length = if transformed {
+                inner
+            } else {
+                get(node.rect, axis)
+            };
             let mut child = node.first;
             while child != NONE {
                 let c = &mut self.nodes[child as usize];
@@ -580,7 +775,7 @@ impl Tree {
             if wraps {
                 match axis {
                     Axis::X => self.break_lines(i, inner),
-                    Axis::Y => self.stretch_lines(i),
+                    Axis::Y => self.stretch_lines(i, inner),
                 }
                 continue;
             }
@@ -764,22 +959,25 @@ impl Tree {
                 0 => (((inner + gap) / (style.column_min + gap)).floor() as u32).max(1),
                 fixed => fixed,
             };
-            let width = ((inner - gap * (columns - 1) as f32) / columns as f32).max(0.0);
+            let avail = (inner - gap * (columns - 1) as f32).max(0.0);
+            let col_weights = self.nodes[i].col_weights;
+            let unit = avail / self.weight_sum(col_weights, 0..columns);
             // Wrap when the remaining columns are too few.
             let (mut child, mut column, mut line) = (self.nodes[i].first, 0, 0);
             while child != NONE {
-                let c = &mut self.nodes[child as usize];
-                if !c.detached() {
-                    let span = c.style.col_span.clamp(1, columns);
+                if !self.nodes[child as usize].detached() {
+                    let span = self.nodes[child as usize].style.col_span.clamp(1, columns);
                     if column + span > columns {
                         (column, line) = (0, line + 1);
                     }
-                    let spanned = width * span as f32 + gap * (span - 1) as f32;
+                    let spanned = unit * self.weight_sum(col_weights, column..column + span)
+                        + gap * (span - 1) as f32;
+                    let c = &mut self.nodes[child as usize];
                     let (left, right) = margins(&c.style, Axis::X);
                     (c.rect.w, c.line) = (clamp(&c.style, Axis::X, spanned - left - right), line);
                     column += span;
                 }
-                child = c.next;
+                child = self.nodes[child as usize].next;
             }
             return;
         }
@@ -841,17 +1039,64 @@ impl Tree {
         }
     }
 
-    fn stretch_lines(&mut self, i: usize) {
+    /// Returns `(weights_range, height_per_unit)` when grid `i` distributes `inner` height across
+    /// rows by [`Node::row_weights`], or `None` when rows stay content-sized.
+    fn row_unit(&self, i: usize, inner: f32) -> Option<((u32, u32), f32)> {
+        let node = &self.nodes[i];
+        let weights = node.row_weights;
+        if weights.1 == 0 || (node.style.column_min <= 0.0 && node.style.columns == 0) {
+            return None;
+        }
+        let gap_y = node.style.gaps().1;
+        let (mut line_count, mut natural) = (0u32, 0.0f32);
+        let mut start = node.first;
+        while start != NONE {
+            let (end, _, height, count) = self.line_from(start);
+            if count > 0 {
+                if line_count > 0 {
+                    natural += gap_y;
+                }
+                natural += height;
+                line_count += 1;
+            }
+            start = end;
+        }
+        if line_count == 0 || (node.style.height == Sizing::Fit && inner <= natural + 0.5) {
+            return None;
+        }
+        let avail = (inner - gap_y * (line_count - 1) as f32).max(0.0);
+        Some((weights, avail / self.weight_sum(weights, 0..line_count)))
+    }
+
+    fn row_height(&self, unit: Option<((u32, u32), f32)>, row: u32, natural: f32) -> f32 {
+        match unit {
+            Some((weights, per_unit)) => natural.max(per_unit * self.grid_weight(weights, row)),
+            None => natural,
+        }
+    }
+
+    fn stretch_lines(&mut self, i: usize, inner: f32) {
         let cross = self.nodes[i].style.cross;
+        let unit = self.row_unit(i, inner);
+        let default_cross = if unit.is_some() && cross == Align::Start {
+            Align::Stretch
+        } else {
+            cross
+        };
+        let mut row = 0u32;
         let mut start = self.nodes[i].first;
         while start != NONE {
-            let (end, _, height, _) = self.line_from(start);
+            let (end, _, mut height, count) = self.line_from(start);
+            if count > 0 {
+                height = self.row_height(unit, row, height);
+                row += 1;
+            }
             let mut child = start;
             while child != end {
                 let c = &mut self.nodes[child as usize];
                 let stretched = match c.style.height {
                     Sizing::Grow(_) => true,
-                    Sizing::Fit => c.style.align_self.unwrap_or(cross) == Align::Stretch,
+                    Sizing::Fit => c.style.align_self.unwrap_or(default_cross) == Align::Stretch,
                     _ => false,
                 };
                 if stretched && !c.detached() {
@@ -888,10 +1133,20 @@ impl Tree {
     }
 
     /// Moves `child` to `at`, as if nothing scrolled, and by `shift` whole physical pixels.
-    fn put(&mut self, child: u32, at: (f32, f32), shift: (i32, i32), scale: f32) {
+    fn put(
+        &mut self,
+        child: u32,
+        at: (f32, f32),
+        shift: (i32, i32),
+        scale: f32,
+        transform: Transform,
+    ) {
         self.drawn[child as usize] = (at, shift);
         let rect = &mut self.nodes[child as usize].rect;
         (rect.x, rect.y) = (at.0 + shift.0 as f32 / scale, at.1 + shift.1 as f32 / scale);
+        if !self.transforms.is_empty() {
+            self.transforms[child as usize] = transform;
+        }
     }
 
     /// The rect of node `i` as if nothing scrolled, and the shift of its children.
@@ -901,22 +1156,68 @@ impl Tree {
         (Rect::new(x, y, node.rect.w, node.rect.h), shift)
     }
 
+    /// Coordinate frame for the children of node `i`: content rect, reference rect for absolute
+    /// and pinned children, inherited scroll shift, local-to-window transform and physical scale.
+    fn child_space(&self, i: usize, scale: f32) -> (Rect, Rect, (i32, i32), Transform, f32) {
+        let parent_t = self.transform_of(i);
+        let node = &self.nodes[i];
+        let pad = node.style.padding;
+        if let Some(local_t) = self.child_transform_of(i) {
+            let inner_w = (node.rect.w - pad.left - pad.right).max(0.0) / local_t.scale;
+            let inner_h = (node.rect.h - pad.top - pad.bottom).max(0.0) / local_t.scale;
+            let ox = node.rect.x + pad.left + local_t.x;
+            let oy = node.rect.y + pad.top + local_t.y;
+            let child_t = Transform {
+                scale: parent_t.scale * local_t.scale,
+                x: parent_t.x + parent_t.scale * ox,
+                y: parent_t.y + parent_t.scale * oy,
+            };
+            let local = Rect::new(0.0, 0.0, inner_w, inner_h);
+            // The container's own box in the space of its children, which absolute and pinned
+            // children are placed against: its size with the padding taken out of the local
+            // origin, so that the box edges stay where an untransformed container puts them, and
+            // `translate` moves them as it moves every other child.
+            let boxed = Rect::new(
+                -pad.left / local_t.scale,
+                -pad.top / local_t.scale,
+                node.rect.w / local_t.scale,
+                node.rect.h / local_t.scale,
+            );
+            (local, boxed, (0, 0), child_t, scale * child_t.scale)
+        } else {
+            let (rect, shift) = self.unscrolled(i);
+            let content = Rect::new(
+                rect.x + pad.left,
+                rect.y + pad.top,
+                (rect.w - pad.left - pad.right).max(0.0),
+                (rect.h - pad.top - pad.bottom).max(0.0),
+            );
+            (content, rect, shift, parent_t, scale * parent_t.scale)
+        }
+    }
+
     fn place_lines(&mut self, i: usize, scale: f32) {
         let style = self.nodes[i].style;
-        let (rect, shift) = self.unscrolled(i);
+        let (content, rect, shift, child_t, child_scale) = self.child_space(i, scale);
         // Scrolled as the children of a row or column are; see `place`.
         let ((bx, by), scrolled) = self.scrolled(i, shift);
-        let (bx, by) = (bx as f32 / scale, by as f32 / scale);
-        let x0 = rect.x + style.padding.left - bx;
-        let inner = (rect.w - style.padding.left - style.padding.right).max(0.0);
+        let (bx, by) = (bx as f32 / child_scale, by as f32 / child_scale);
+        let x0 = content.x - bx;
+        let inner = content.w;
         let window = self.nodes[0].rect;
         let (gap_x, gap_y) = style.gaps();
-        let top = rect.y + style.padding.top - by;
+        let top = content.y - by;
         let mut y = top;
         let mut widest = 0.0f32;
+        let unit = self.row_unit(i, content.h);
+        let mut row = 0u32;
         let mut start = self.nodes[i].first;
         while start != NONE {
-            let (end, width, height, count) = self.line_from(start);
+            let (end, width, mut height, count) = self.line_from(start);
+            if count > 0 {
+                height = self.row_height(unit, row, height);
+                row += 1;
+            }
             let free = (inner - width).max(0.0);
             let extra = spread(style.main, free, count);
             let mut x = x0 + offset(style.main, free, count);
@@ -924,9 +1225,13 @@ impl Tree {
             while child != end {
                 let c = &self.nodes[child as usize];
                 let next = c.next;
-                let (at, moved) = if let Some(place) = c.float {
-                    (float_origin(place, c.rect, c.style.offset, window), (0, 0))
-                } else if let Some(pin) = c.pin {
+                if let Some(place) = c.float {
+                    let at = float_origin(place, c.at_pointer, c.rect, c.style.offset, window);
+                    self.put(child, at, (0, 0), scale, Transform::IDENTITY);
+                    child = next;
+                    continue;
+                }
+                let (at, moved) = if let Some(pin) = c.pin {
                     (pin.origin(rect, c.rect), shift)
                 } else if c.style.absolute {
                     let (x, y) = absolute_origin(c, rect);
@@ -941,7 +1246,7 @@ impl Tree {
                     x += outer(c, Axis::X) + gap_x + extra;
                     (at, scrolled)
                 };
-                self.put(child, at, moved, scale);
+                self.put(child, at, moved, child_scale, child_t);
                 child = next;
             }
             widest = widest.max(width);
@@ -964,6 +1269,10 @@ impl Tree {
     fn place(&mut self, scale: f32) {
         self.drawn.clear();
         self.drawn.resize(self.nodes.len(), ((0.0, 0.0), (0, 0)));
+        self.transforms.clear();
+        if !self.child_transforms.is_empty() {
+            self.transforms.resize(self.nodes.len(), Transform::IDENTITY);
+        }
         if let Some(root) = self.nodes.first() {
             self.drawn[0].0 = (root.rect.x, root.rect.y);
         }
@@ -977,19 +1286,21 @@ impl Tree {
                 continue;
             }
             let style = node.style;
-            let (rect, shift) = self.unscrolled(i);
-            let (inner_x, inner_y) = (rect.x + style.padding.left, rect.y + style.padding.top);
-            let inner_w = (rect.w - style.padding.left - style.padding.right).max(0.0);
-            let inner_h = (rect.h - style.padding.top - style.padding.bottom).max(0.0);
+            let (content, rect, shift, child_t, child_scale) = self.child_space(i, scale);
+            let (inner_x, inner_y, inner_w, inner_h) = (content.x, content.y, content.w, content.h);
             let Some(main) = main_axis(style.direction) else {
                 let window = self.nodes[0].rect;
                 let mut child = node.first;
                 while child != NONE {
                     let c = &self.nodes[child as usize];
                     let next = c.next;
-                    let (at, moved) = if let Some(place) = c.float {
-                        (float_origin(place, c.rect, c.style.offset, window), (0, 0))
-                    } else if let Some(pin) = c.pin {
+                    if let Some(place) = c.float {
+                        let at = float_origin(place, c.at_pointer, c.rect, c.style.offset, window);
+                        self.put(child, at, (0, 0), scale, Transform::IDENTITY);
+                        child = next;
+                        continue;
+                    }
+                    let (at, moved) = if let Some(pin) = c.pin {
                         (pin.origin(rect, c.rect), shift)
                     } else if c.style.absolute {
                         (absolute_origin(c, rect), shift)
@@ -1007,7 +1318,7 @@ impl Tree {
                         );
                         (at, shift)
                     };
-                    self.put(child, at, moved, scale);
+                    self.put(child, at, moved, child_scale, child_t);
                     child = next;
                 }
                 continue;
@@ -1040,8 +1351,8 @@ impl Tree {
             let ((bx, by), scrolled) = self.scrolled(i, shift);
             let (main_blocks, cross_blocks) = if main == Axis::X { (bx, by) } else { (by, bx) };
             let mut cursor =
-                main_start + offset(style.main, free, count) - main_blocks as f32 / scale;
-            let cross_start = cross_start - cross_blocks as f32 / scale;
+                main_start + offset(style.main, free, count) - main_blocks as f32 / child_scale;
+            let cross_start = cross_start - cross_blocks as f32 / child_scale;
             // Without children in its flow, it keeps the extent its own content gave it, as a
             // text input does.
             if count > 0 {
@@ -1070,21 +1381,21 @@ impl Tree {
                 let c = &self.nodes[child as usize];
                 let next = c.next;
                 if let Some(place) = c.float {
-                    let at = float_origin(place, c.rect, c.style.offset, window);
-                    self.put(child, at, (0, 0), scale);
+                    let at = float_origin(place, c.at_pointer, c.rect, c.style.offset, window);
+                    self.put(child, at, (0, 0), scale, Transform::IDENTITY);
                     child = next;
                     continue;
                 }
                 if let Some(pin) = c.pin {
-                    self.put(child, pin.origin(rect, c.rect), shift, scale);
+                    self.put(child, pin.origin(rect, c.rect), shift, child_scale, child_t);
                     child = next;
                     continue;
                 }
                 if c.style.absolute {
                     // Placed in the box as unscrolled, and scrolled with the content.
                     let (x, y) = absolute_origin(c, rect);
-                    let at = (x - bx as f32 / scale, y - by as f32 / scale);
-                    self.put(child, at, scrolled, scale);
+                    let at = (x - bx as f32 / child_scale, y - by as f32 / child_scale);
+                    self.put(child, at, scrolled, child_scale, child_t);
                     child = next;
                     continue;
                 }
@@ -1104,7 +1415,7 @@ impl Tree {
                     Axis::X => (cursor + before + dx, at + dy),
                     Axis::Y => (at + dx, cursor + before + dy),
                 };
-                self.put(child, at, scrolled, scale);
+                self.put(child, at, scrolled, child_scale, child_t);
                 cursor += before + size + after + style.main_gap() + extra;
                 child = next;
             }
@@ -1114,7 +1425,13 @@ impl Tree {
 
 /// Float origin kept inside the window, then moved by `(dx, dy)`; only the size of `rect` is
 /// used.
-fn float_origin(place: Place, rect: Rect, (dx, dy): (f32, f32), window: Rect) -> (f32, f32) {
+fn float_origin(
+    place: Place,
+    at_pointer: bool,
+    rect: Rect,
+    (dx, dy): (f32, f32),
+    window: Rect,
+) -> (f32, f32) {
     let (w, h) = (rect.w, rect.h);
     let (x, y) = match place {
         Place::Fill => return (window.x + dx, window.y + dy),
@@ -1125,6 +1442,21 @@ fn float_origin(place: Place, rect: Rect, (dx, dy): (f32, f32), window: Rect) ->
                 Side::Left | Side::Top => (window.x, window.y),
             };
             return (x + dx, y + dy);
+        }
+        Place::At(x, y) if at_pointer => {
+            // A menu opens away from its point, up or left when down or right runs short, so the
+            // pointer stays on the corner it was opened from.
+            let flip = |v: f32, len: f32, start: f32, size: f32| {
+                if v + len > start + size - FLOAT_GAP && v - len >= start + FLOAT_GAP {
+                    v - len
+                } else {
+                    v
+                }
+            };
+            (
+                flip(x, w, window.x, window.w),
+                flip(y, h, window.y, window.h),
+            )
         }
         Place::At(x, y) => (x, y),
         Place::Center => (
@@ -1147,6 +1479,21 @@ fn float_origin(place: Place, rect: Rect, (dx, dy): (f32, f32), window: Rect) ->
     )
 }
 
+/// The room a float on `place` may take before it is sized: the taller side of its anchor, or the
+/// whole window where the place names no side.
+pub(crate) fn float_room(place: Place, window: Rect) -> f32 {
+    let (above, below) = match place {
+        Place::Below(anchor)
+        | Place::Anchored {
+            anchor,
+            side: Side::Top | Side::Bottom,
+            ..
+        } => (anchor.y - window.y, window.bottom() - anchor.bottom()),
+        _ => return window.h,
+    };
+    above.max(below)
+}
+
 /// Origin of a float `(w, h)` on `side` of `anchor`, or on the opposite side when only that one
 /// has room in `window`.
 fn beside(anchor: Rect, side: Side, align: Align, (w, h): (f32, f32), window: Rect) -> (f32, f32) {
@@ -1158,13 +1505,18 @@ fn beside(anchor: Rect, side: Side, align: Align, (w, h): (f32, f32), window: Re
     };
     // Across it: `before` the anchor's start if asked and there is room, or after its end.
     let across = |start: f32, end: f32, size: f32, (low, high): (f32, f32), before: bool| {
-        let (ahead, behind) = (start - FLOAT_GAP - size, end + FLOAT_GAP);
-        let fits_ahead = ahead >= low + FLOAT_GAP;
-        let fits_behind = behind + size <= high - FLOAT_GAP;
-        match before {
-            true if fits_ahead || !fits_behind => ahead,
-            false if !fits_behind && fits_ahead => ahead,
-            _ => behind,
+        let (room_ahead, room_behind) = (start - low, high - end);
+        let needed = size + 2.0 * FLOAT_GAP;
+        let ahead = match (room_ahead >= needed, room_behind >= needed) {
+            (true, true) => before,
+            (true, false) => true,
+            (false, true) => false,
+            // Neither side holds it: the roomier one, which the clamp then presses inside.
+            (false, false) => room_ahead > room_behind,
+        };
+        match ahead {
+            true => start - FLOAT_GAP - size,
+            false => end + FLOAT_GAP,
         }
     };
     match side {

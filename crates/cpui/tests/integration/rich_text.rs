@@ -539,3 +539,55 @@ fn empty_runs_line_breaks_and_truncation_lay_out() {
     harness.key(Key::Tab);
     assert_eq!(harness.focused(), None, "nothing has focus");
 }
+
+#[test]
+fn changing_color_between_letters_keeps_their_positions() {
+    struct Letters {
+        text: &'static str,
+        tail: &'static str,
+        split: bool,
+    }
+
+    impl App for Letters {
+        fn ui(&mut self, ui: &mut Ui<'_>) {
+            ui.rich_text::<()>(|rt| {
+                if self.split {
+                    for (i, ch) in self.text.chars().enumerate() {
+                        let color = if i % 2 == 0 { 0xff0000 } else { 0x0000ff };
+                        rt.text(ch.encode_utf8(&mut [0; 4])).text_color(Color::hex(color));
+                    }
+                } else {
+                    rt.text(self.text).text_color(Color::hex(0));
+                }
+                for ch in self.tail.chars() {
+                    rt.text(ch.encode_utf8(&mut [0; 4])).text_color(Color::hex(0));
+                }
+            })
+            .text_size(12.0);
+        }
+    }
+
+    let mut fonts = cpui_test::fonts();
+    fonts.ui.extend([
+        cpui::FontSpec::Bytes(include_bytes!(
+            "../../../../assets/fonts/NotoSansSC-Subset.ttf"
+        )),
+        cpui::FontSpec::Bytes(include_bytes!(
+            "../../../../assets/fonts/NotoSansArabic-Subset.ttf"
+        )),
+    ]);
+    for (text, tail) in [("与执行中…", " 2s"), ("（「中", " 2s"), ("العربية", "")] {
+        let render = |split| {
+            let setup = cpui_test::Setup::new().size(180.0, 40.0).fonts(fonts.clone());
+            Harness::with(setup, Letters { text, tail, split })
+        };
+        let whole = render(false);
+        let colored = render(true);
+        // Both inks have zero green, so this channel records coverage even across color changes.
+        for (i, (&a, &b)) in
+            whole.snapshot().pixels.iter().zip(&colored.snapshot().pixels).enumerate()
+        {
+            assert_eq!(a & 0xff00, b & 0xff00, "{text} at pixel {i}");
+        }
+    }
+}

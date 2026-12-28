@@ -102,6 +102,10 @@ impl SingleInstance {
     /// As [`SingleInstance::acquire`], handing over `args` in place of this process's own, such
     /// as the part of them that names what to open.
     ///
+    /// The launch's activation token, which the desktop gives a program it starts in the
+    /// environment variable `XDG_ACTIVATION_TOKEN`, or else `DESKTOP_STARTUP_ID`, goes with
+    /// them; see [`Activation::activation_token`].
+    ///
     /// # Errors
     ///
     /// As [`SingleInstance::acquire`]; also [`Error::Unavailable`] when `args` are longer than
@@ -122,6 +126,15 @@ impl SingleInstance {
         args: impl IntoIterator<Item = A>,
     ) -> Result<Acquired, Error> {
         let args: Vec<OsString> = args.into_iter().map(Into::into).collect();
+        SingleInstance::acquire_with_token(id, args, launch_token())
+    }
+
+    /// As [`SingleInstance::acquire_with`], handing over `token` as the launch's.
+    fn acquire_with_token(
+        id: &str,
+        args: Vec<OsString>,
+        token: Option<String>,
+    ) -> Result<Acquired, Error> {
         let mut message = None;
         let shared = Arc::new(Shared::default());
         for _ in 0..ATTEMPTS {
@@ -135,7 +148,7 @@ impl SingleInstance {
                 Claim::Taken => {
                     if message.is_none() {
                         let cwd = std::env::current_dir().unwrap_or_default();
-                        message = Some(message::encode(&cwd, &args)?);
+                        message = Some(message::encode(token.as_deref(), &cwd, &args)?);
                     }
                     if let Some(message) = &message
                         && platform::forward(id, message)? == Sent::Done
@@ -189,7 +202,8 @@ impl SingleInstance {
     }
 }
 
-/// A later launch's hand-over: what it was started with, and from where.
+/// A later launch's hand-over: what it was started with, and from where, and the token that lets
+/// the window it asks for come to the front.
 ///
 /// # Examples
 ///
@@ -208,6 +222,7 @@ impl SingleInstance {
 pub struct Activation {
     args: Vec<OsString>,
     cwd: PathBuf,
+    token: Option<String>,
 }
 
 impl Activation {
@@ -221,6 +236,35 @@ impl Activation {
     pub fn cwd(&self) -> &Path {
         &self.cwd
     }
+
+    /// The token the desktop gave the launch, as the user's own action, to bring this
+    /// application's window forward, if it gave one: the launcher's `XDG_ACTIVATION_TOKEN`, or
+    /// else `DESKTOP_STARTUP_ID`. Hand it to
+    /// [`AppControl::focus_window_with_token`](cpui::AppControl::focus_window_with_token), with
+    /// which a Wayland compositor that keeps a window from taking focus on its own raises the
+    /// window. It is good for one use, and for a short time.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use cpui::{Window, AppControl};
+    /// use cpui_desktop::Activation;
+    ///
+    /// fn raise(app: &mut AppControl<'_>, activation: &Activation) {
+    ///     app.focus_window_with_token(Window::MAIN, activation.activation_token());
+    /// }
+    /// ```
+    pub fn activation_token(&self) -> Option<&str> {
+        self.token.as_deref()
+    }
+}
+
+/// The token the desktop gave this process to start with, if any. A launch that is not the user's
+/// own, as one from a script, has none.
+fn launch_token() -> Option<String> {
+    ["XDG_ACTIVATION_TOKEN", "DESKTOP_STARTUP_ID"]
+        .into_iter()
+        .find_map(|name| std::env::var(name).ok().filter(|token| !token.is_empty()))
 }
 
 /// What the door of the instance fills, from its own thread, and the application empties.

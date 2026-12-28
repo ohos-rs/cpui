@@ -88,7 +88,7 @@ Six principles shape the API:
 | Crate | Role |
 |---|---|
 | `cpui` | The framework: the frame model, layout, widgets, input, themes, windows, accessibility |
-| `cpui-render` | The renderer: it rasterizes glyphs and composes the image on the CPU. It presents through IOSurface on Apple platforms, ANativeWindow on Android, and softbuffer elsewhere |
+| `cpui-render` | The renderer: it rasterizes glyphs and composes the image on the CPU. It presents through IOSurface on Apple platforms, ANativeWindow on Android, a DXGI flip-model swap chain on Windows, its own `wl_shm` buffers on Wayland, and softbuffer elsewhere |
 
 The renderer is derived from [Winc](https://github.com/DEEIX-AI/Winc). Windows and events come
 from `winit`; accessibility is provided through AccessKit.

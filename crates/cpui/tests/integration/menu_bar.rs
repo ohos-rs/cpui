@@ -1,9 +1,9 @@
 //! Menu bar.
 
-use crate::common::sized;
+use crate::common::{highlight, row_span, sized};
 use cpui::accesskit::Role;
 use cpui::{App, Key, Ui};
-use cpui_test::Harness;
+use cpui_test::{Harness, Setup};
 
 #[derive(Default)]
 struct Editor {
@@ -179,4 +179,26 @@ fn left_and_right_skip_disabled_menus() {
     );
     harness.key(Key::Left);
     assert_eq!(harness.app.open, ["File"]);
+}
+
+#[test]
+fn switching_menus_snaps_the_highlight_to_the_new_one() {
+    let mut harness = Harness::with(Setup::new().size(500, 300).motion(true), Editor::default());
+    harness.click(Role::MenuItem, "File");
+    harness.settle();
+    harness.key(Key::Down);
+    let new = harness.get(Role::MenuItem, "New").rect();
+    let file = harness.only(Role::Menu).rect();
+    let x = new.x + 5.0;
+    assert_eq!(highlight(&harness, x, file.y, file.bottom()), row_span(new));
+    harness.key(Key::Right);
+    harness.settle();
+    harness.key(Key::Down);
+    let undo = harness.get(Role::MenuItem, "Undo").rect();
+    let edit = harness.only(Role::Menu).rect();
+    assert_eq!(
+        highlight(&harness, undo.x + 5.0, edit.y, edit.bottom()),
+        row_span(undo),
+        "the highlight starts on the new menu's first item at once"
+    );
 }

@@ -48,11 +48,14 @@ ndk.workspace = true
 [target.'cfg(all(target_os = "linux", not(target_env = "ohos")))'.dependencies]
 fontconfig.workspace = true
 yeslogic-fontconfig-sys.workspace = true
-# Wayland `wl_shm` `Argb8888` presentation for windows that keep per-pixel alpha.
+# Wayland `wl_shm` presentation for opaque and alpha windows.
 wayland-backend.workspace = true
 wayland-client.workspace = true
+# Uploads a frame in bands sized to the server's request limit when it has no MIT-SHM; the
+# extension itself tells whether it does.
+x11rb = { workspace = true, features = ["shm"] }
 
-# `GdiFlush` after presenting.
+# `GdiFlush` after presenting, and `UpdateLayeredWindow` for windows keeping alpha.
 [target.'cfg(windows)'.dependencies]
 windows-sys = { workspace = true, features = ["Win32_Graphics_Gdi", "Win32_UI_WindowsAndMessaging"] }
 

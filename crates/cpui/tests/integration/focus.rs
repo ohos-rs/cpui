@@ -720,3 +720,108 @@ fn a_disabled_focus_request_neither_steals_focus_nor_waits_for_enable() {
     harness.frame();
     assert_eq!(harness.focused().unwrap().name(), Some("A"));
 }
+
+#[test]
+fn an_unavailable_button_can_keep_focus_but_cannot_be_activated() {
+    use cpui::accesskit::{Action, ActionRequest, TreeId};
+
+    #[derive(Default)]
+    struct Page {
+        disabled: bool,
+        below_fold: bool,
+        skip_disabled: bool,
+        stop: Option<Response>,
+        clicks: u32,
+    }
+
+    impl App for Page {
+        fn ui(&mut self, ui: &mut Ui<'_>) {
+            ui.button("Before");
+            ui.button("Ordinary").disabled(true);
+            ui.button("Skip").disabled(true).focusable_when_disabled(true).tab_stop(false);
+            let (stop, area) = ui.scroll().w_fill().h(96).children_with_response(|ui| {
+                if self.below_fold {
+                    ui.column().h(180).children(|_| {});
+                }
+                ui.button("Stop")
+                    .disabled(self.disabled)
+                    .focusable_when_disabled(!self.skip_disabled)
+                    .tab_stop(!self.below_fold)
+                    .tooltip("Nothing is playing")
+                    .response()
+            });
+            if self.below_fold {
+                ui.set_scroll_offset(&area, 0);
+            }
+            self.stop = Some(stop);
+            self.clicks += u32::from(stop.clicked());
+            ui.button("After");
+        }
+    }
+
+    let mut h = window(Page::default());
+    h.key(Key::Tab);
+    assert_eq!(h.focused().unwrap().name(), Some("Before"));
+    h.key(Key::Tab);
+    assert!(h.app.stop.unwrap().focused());
+    let id = h.get(Role::Button, "Stop").id;
+    let request = |action| ActionRequest {
+        action,
+        target_tree: TreeId::ROOT,
+        target_node: id,
+        data: None,
+    };
+    // A click accepted by the previous accessibility tree must not activate the now-disabled button.
+    assert!(h.ctx.accessibility_action(request(Action::Click)));
+    h.app.disabled = true;
+    h.frame();
+    let stop = h.get(Role::Button, "Stop");
+    assert!(h.app.stop.unwrap().focused() && !h.app.stop.unwrap().lost_focus());
+    assert!(stop.node.is_disabled());
+    assert_eq!(stop.node.description(), Some("Nothing is playing"));
+    assert!(stop.node.supports_action(Action::Focus));
+    assert!(!stop.node.supports_action(Action::Click));
+    assert_eq!(h.all(Role::Tooltip).len(), 1);
+    assert!(!h.ctx.accessibility_action(request(Action::Click)));
+    for key in [Key::Enter, Key::Space] {
+        h.key(key);
+    }
+    assert_eq!(h.focused().unwrap().id, id);
+    h.key(Key::Tab);
+    assert_eq!(h.focused().unwrap().name(), Some("After"));
+    h.hold_shift(true);
+    h.key(Key::Tab);
+    h.hold_shift(false);
+    assert_eq!(h.focused().unwrap().id, id);
+    // The pointer cannot focus or activate the disabled button.
+    h.key(Key::Tab);
+    h.click(Role::Button, "Stop");
+    assert_ne!(h.focused().map(|f| f.id), Some(id));
+    assert_eq!(h.app.clicks, 0);
+
+    // A request accepted from the old tree must not focus a target that just opted out.
+    assert!(h.ctx.accessibility_action(request(Action::Focus)));
+    h.app.skip_disabled = true;
+    h.frame();
+    assert_ne!(h.focused().map(|f| f.id), Some(id));
+
+    // Assistive focus reveals a target beyond the viewport, even if Tab skips it.
+    h.app.skip_disabled = false;
+    h.app.below_fold = true;
+    h.frame();
+    let bottom = h.get(Role::Button, "After").rect().y;
+    assert!(h.get(Role::Button, "Stop").rect().y >= bottom);
+    assert!(h.ctx.accessibility_action(request(Action::Focus)));
+    h.frame();
+    let focused = h.focused().unwrap();
+    assert_eq!(focused.id, id);
+    let rect = focused.rect();
+    assert!(
+        rect.y >= bottom - 96.0 && rect.bottom() <= bottom,
+        "{rect:?}"
+    );
+    h.app.disabled = false;
+    h.frame();
+    h.key(Key::Enter);
+    assert_eq!(h.app.clicks, 1);
+}

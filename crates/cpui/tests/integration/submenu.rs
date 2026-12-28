@@ -88,7 +88,7 @@ fn hover_at<A: App>(harness: &mut Harness<A>, at: (f32, f32)) {
 }
 
 #[test]
-fn hovering_opens_a_submenu_that_crossing_other_rows_keeps_open() {
+fn hovering_opens_a_submenu_and_moving_to_another_row_switches() {
     let mut harness = menu_app();
     harness.click(Role::MenuItem, "File");
     hover(&mut harness, "Locked");
@@ -104,20 +104,157 @@ fn hovering_opens_a_submenu_that_crossing_other_rows_keeps_open() {
         (row.x1 as f32 - 13.0, (row.y0 + row.y1) as f32 / 2.0),
     );
     assert_eq!(harness.app.open, ["Open Recent", "File"]);
-    // A row crossed on the way keeps it; one rested on takes over.
-    for (row, after) in [("Export", &["Export", "File"][..]), ("New", &["File"][..])] {
-        hover(&mut harness, row);
-        assert_ne!(harness.app.open, after, "{row} only crossed");
-        let rest = Duration::from_millis(300);
-        let due = harness.ctx.input.time.map(|now| now + rest);
-        assert_eq!(
-            harness.frame().wake,
-            due,
-            "a frame is due when {row} takes over"
-        );
-        harness.advance(rest);
-        assert_eq!(harness.app.open, after, "{row} rested on");
+    // A move straight down to another row takes over at once.
+    let arrow = (row.x1 as f32 - 13.0, (row.y0 + row.y1) as f32 / 2.0);
+    hover_at(&mut harness, (arrow.0, row.y1 as f32 + 20.0));
+    assert_eq!(harness.app.open, ["Export", "File"]);
+    // So does a move away from the open panel onto a leaf row, closing the menu chain's submenu.
+    hover_at(&mut harness, arrow);
+    assert_eq!(harness.app.open, ["Open Recent", "File"]);
+    hover(&mut harness, "New");
+    assert_eq!(harness.app.open, ["File"]);
+}
+
+#[derive(Default)]
+struct Travel;
+
+impl App for Travel {
+    fn ui(&mut self, ui: &mut Ui<'_>) {
+        ui.menu_bar().children(|ui| {
+            ui.menu("File").children(|ui| {
+                ui.submenu("Recent").children(|ui| {
+                    for i in 0..6 {
+                        ui.menu_item(format!("File {i}"));
+                    }
+                });
+                ui.submenu("Export").children(|ui| {
+                    ui.menu_item("PDF");
+                });
+            });
+        });
     }
+}
+
+#[test]
+fn a_diagonal_to_a_submenu_panel_keeps_it_open_while_a_vertical_move_switches() {
+    let mut harness = sized(Travel, 700.0, 400.0);
+    harness.click(Role::MenuItem, "File");
+    let recent = harness.get(Role::MenuItem, "Recent").rect();
+    let start = (recent.x + 12.0, recent.y + recent.h / 2.0);
+    harness.move_to(start);
+    harness.frame();
+    let child = harness.get(Role::MenuItem, "File 5").rect();
+    let child_center = (child.x + child.w / 2.0, child.y + child.h / 2.0);
+    let export = harness.get(Role::MenuItem, "Export").rect();
+
+    // A slow diagonal toward the child panel crosses Export without taking over.
+    let mut at = (start.0, export.y + 3.0);
+    for step in 0..=4 {
+        if step > 0 {
+            harness.advance(Duration::from_millis(80));
+        }
+        at.0 = recent.x + recent.w * (0.43 + 0.11 * step as f32);
+        at.1 = export.y + 4.0 + step as f32 * 4.0;
+        assert!(export.contains(at.0, at.1), "{at:?}");
+        harness.move_to(at);
+        assert!(
+            harness.find(Role::MenuItem, "File 5").is_some(),
+            "Recent stayed open at step {step}"
+        );
+    }
+    // Reaching the child panel keeps it open.
+    harness.move_to(child_center);
+    assert!(harness.find(Role::MenuItem, "File 5").is_some());
+
+    // A move straight down from Recent takes over at once.
+    harness.move_to(start);
+    harness.move_to((start.0, export.y + export.h / 2.0));
+    assert!(harness.find(Role::MenuItem, "PDF").is_some());
+    assert!(harness.find(Role::MenuItem, "File 5").is_none());
+
+    // Entering the triangle and resting there takes over after the delay.
+    harness.move_to(start);
+    assert!(harness.find(Role::MenuItem, "File 5").is_some());
+    let inside = (start.0 + 60.0, export.y + 6.0);
+    harness.move_to(inside);
+    assert!(harness.find(Role::MenuItem, "File 5").is_some());
+    harness.advance(Duration::from_millis(300));
+    assert!(harness.find(Role::MenuItem, "PDF").is_some());
+
+    // A click takes over at once, even mid-travel.
+    harness.move_to(start);
+    harness.move_to(inside);
+    assert!(harness.find(Role::MenuItem, "File 5").is_some());
+    harness.click_at(inside);
+    assert!(harness.find(Role::MenuItem, "PDF").is_some());
+
+    // Travelling past the limit inside the triangle takes over too.
+    harness.move_to(start);
+    let mut far = inside;
+    for _ in 0..10 {
+        harness.advance(Duration::from_millis(80));
+        far.0 += 4.0;
+        harness.move_to(far);
+    }
+    assert!(harness.find(Role::MenuItem, "PDF").is_some());
+}
+
+#[derive(Default)]
+struct LeftOpening;
+
+impl App for LeftOpening {
+    fn ui(&mut self, ui: &mut Ui<'_>) {
+        ui.container(Style::row().w_fill().p(8)).children(|ui| {
+            ui.spacer();
+            let open = ui.button("Open").response();
+            ui.dropdown_menu(&open).children(|ui| {
+                ui.submenu("Recent").children(|ui| {
+                    for i in 0..6 {
+                        ui.menu_item(format!("File {i}"));
+                    }
+                });
+                ui.submenu("Export").children(|ui| {
+                    ui.menu_item("PDF");
+                });
+            });
+        });
+    }
+}
+
+#[test]
+fn a_left_opening_submenu_keeps_open_along_its_triangle() {
+    let mut harness = sized(LeftOpening, 600.0, 300.0);
+    harness.click(Role::Button, "Open");
+    harness.frame();
+    let recent = harness.get(Role::MenuItem, "Recent").rect();
+    let export = harness.get(Role::MenuItem, "Export").rect();
+    let start = (recent.x + recent.w - 12.0, recent.y + recent.h / 2.0);
+    harness.move_to(start);
+    harness.frame();
+    let child = harness.get(Role::MenuItem, "File 5").rect();
+    assert!(
+        child.x + child.w <= recent.x,
+        "child panel is left: {child:?}, {recent:?}"
+    );
+    // A slow diagonal left toward the child panel crosses Export without taking over.
+    let mut at = (start.0, export.y + 3.0);
+    for step in 0..=4 {
+        if step > 0 {
+            harness.advance(Duration::from_millis(80));
+        }
+        at.0 = recent.x + recent.w * (0.57 - 0.11 * step as f32);
+        at.1 = export.y + 4.0 + step as f32 * 4.0;
+        assert!(export.contains(at.0, at.1), "{at:?}");
+        harness.move_to(at);
+        assert!(
+            harness.find(Role::MenuItem, "File 5").is_some(),
+            "Recent stayed open at step {step}"
+        );
+    }
+    // A move straight down switches at once.
+    harness.move_to(start);
+    harness.move_to((start.0, export.y + export.h / 2.0));
+    assert!(harness.find(Role::MenuItem, "PDF").is_some());
 }
 
 #[test]

@@ -935,7 +935,7 @@ impl<'a, T: PartialEq + Hash> TreeItem<'_, '_, 'a, T> {
             let body = Style::column().w_fill();
             let body_id = id.with("children");
             // A moving body shows its last height times the progress, as `begin_reveal` clips.
-            let shown = tree.ui.ctx.full_rect_of(body_id).map_or(0.0, |r| r.h) * turn;
+            let shown = tree.ui.ctx.local_rect_of(body_id).map_or(0.0, |r| r.h) * turn;
             let moving = tree.ui.begin_reveal(body_id, turn, body);
             let start = tree.y;
             let outer = (

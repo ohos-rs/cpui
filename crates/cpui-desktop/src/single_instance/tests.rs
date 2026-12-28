@@ -26,9 +26,10 @@ fn a_later_launch_hands_over_its_arguments_and_the_name_is_free_once_the_instanc
         count.fetch_add(1, Ordering::SeqCst);
     }));
 
-    // Two launches, handing over in turn.
-    for args in [["a.txt", "b c.txt"], ["--new", ""]] {
-        let launch = SingleInstance::acquire_with(&id, args);
+    // Two launches, handing over in turn, the second with the desktop's token.
+    for (args, token) in [(["a.txt", "b c.txt"], None), (["--new", ""], Some("t0k3n"))] {
+        let args = args.map(OsString::from).to_vec();
+        let launch = SingleInstance::acquire_with_token(&id, args, token.map(String::from));
         assert!(matches!(launch, Ok(Acquired::Forwarded)), "{launch:?}");
     }
     let got: Vec<Activation> = first.activations().collect();
@@ -37,6 +38,8 @@ fn a_later_launch_hands_over_its_arguments_and_the_name_is_free_once_the_instanc
         .map(|a| a.args().iter().map(|arg| arg.to_str().unwrap()).collect())
         .collect();
     assert_eq!(args, [vec!["a.txt", "b c.txt"], vec!["--new", ""]]);
+    assert_eq!(got[0].activation_token(), None);
+    assert_eq!(got[1].activation_token(), Some("t0k3n"));
     assert_eq!(got[0].cwd(), std::env::current_dir().unwrap());
     assert_eq!(woken.load(Ordering::SeqCst), 2);
     // Taken once: the next call has nothing, and `first`'s own arguments never arrive.
@@ -59,12 +62,13 @@ fn a_message_keeps_any_text_and_is_refused_when_it_is_not_whole() {
     let args = vec![odd, OsString::from("日本語"), OsString::new()];
     let cwd = Path::new("work");
 
-    let message = message::encode(cwd, &args).unwrap();
+    let message = message::encode(Some("token 日本"), cwd, &args).unwrap();
     let (header, body) = message.split_at(message::HEADER);
     let header: [u8; message::HEADER] = header.try_into().unwrap();
     assert_eq!(message::body_len(&header), Some(body.len()));
     let activation = message::decode(body).unwrap();
     assert_eq!((activation.args(), activation.cwd()), (&args[..], cwd));
+    assert_eq!(activation.activation_token(), Some("token 日本"));
 
     // Cut short, with a stray byte after it, or announced longer than any message.
     assert_eq!(message::decode(&body[..body.len() - 1]), None);

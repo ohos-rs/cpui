@@ -283,9 +283,10 @@ impl<N: Num> Widget for Slider<'_, N> {
             value = nudged(ui, value, (lo, hi), step);
         }
         if before.pressed
-            && let Some((x, _)) = ui.ctx.input.pointer
+            && let Some((x, _)) = ui.ctx.local_pointer_for(id)
         {
-            value = value_at(x, before.last_rect, (lo, hi), step);
+            let rect = ui.ctx.local_rect_of(id).unwrap_or(before.last_rect);
+            value = value_at(x, rect, (lo, hi), step);
         }
         let t = fraction_of(value, lo, hi);
         let hover = ui.ctx.fade(id, 0, before.hovered || before.pressed, 1.0);
@@ -460,8 +461,8 @@ impl<N: Num> Widget for RangeSlider<'_, N> {
         let before = ui.respond(id);
         // Grab the nearer thumb; if they coincide, choose by the pointer's side.
         let pressing = !disabled && ui.ctx.input.pressed && ui.ctx.hot == Some(id);
-        let pointer = ui.ctx.input.pointer.map(|(x, _)| x);
-        let rect = before.last_rect;
+        let pointer = ui.ctx.local_pointer_for(id).map(|(x, _)| x);
+        let rect = ui.ctx.local_rect_of(id).unwrap_or(before.last_rect);
         if pressing && let Some(x) = pointer {
             let at = position_at(x, rect);
             let (low, high) = (fraction_of(low, lo, hi), fraction_of(high, lo, hi));

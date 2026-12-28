@@ -8,6 +8,7 @@ use crate::text::font_path::FontSpec;
 fn families_are_sorted_and_deduplicated_ignoring_how_names_are_written() {
     let family = |name: &str| FontFamily {
         name: name.to_owned(),
+        aliases: Vec::new(),
         monospaced: false,
         file: FontFile::first("a.ttf"),
     };
@@ -67,6 +68,11 @@ fn scanning_font_files_reads_families_and_prefers_the_regular_face() {
         families[0].file.postscript.as_deref(),
         Some("Menlo-Regular")
     );
+    assert!(
+        families[0].aliases.iter().any(|alias| alias == "Menlo-Regular"),
+        "{:?}",
+        families[0].aliases
+    );
 }
 
 /// On Linux the list comes from fontconfig, so it includes fonts outside the usual directories.
@@ -111,4 +117,35 @@ fn a_family_found_by_its_name_uses_its_regular_face() {
     assert_eq!(families.len(), 1);
     assert_eq!(families[0].name, "Cpui Scan");
     assert_eq!(families[0].file.path, paths[1]);
+}
+
+#[test]
+fn a_family_is_found_by_a_localized_name_or_its_postscript_name() {
+    let family = FontFamily {
+        name: "Microsoft YaHei".into(),
+        aliases: vec!["微软雅黑".into(), "MicrosoftYaHei".into()],
+        monospaced: false,
+        file: FontFile::first("a.ttf"),
+    };
+    for name in [
+        "Microsoft YaHei",
+        "microsoft yahei",
+        "微软雅黑",
+        "Microsoft-YaHei",
+    ] {
+        assert!(family.matches(&normalize(name)), "{name}");
+    }
+    assert!(!family.matches(&normalize("微软雅黑 UI")));
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn refreshing_reads_the_same_families_again() {
+    let before = installed_fonts();
+    let after = refresh_installed_fonts();
+    assert_eq!(before, after);
+    assert!(
+        std::ptr::eq(installed_fonts().as_ptr(), after.as_ptr()),
+        "the cache takes the refreshed list"
+    );
 }

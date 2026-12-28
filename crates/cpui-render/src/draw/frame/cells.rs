@@ -7,6 +7,49 @@ use crate::text::antialias::Raster;
 use crate::text::glyphs::{GlyphKey, MAX_SQUEEZE, squeeze_for};
 use crate::{Color, Direction, Font, Rect, TextCluster};
 
+/// How many cells a glyph owns and how many empty cells to its right it may borrow when wider
+/// than its own cells.
+///
+/// A glyph that fits in `cells` ignores `spare` and stays centered in its own cells, so narrow
+/// icons never shift right when adjacent to a space. A wider glyph extends into up to
+/// `cells + spare` cells at full size, anchored to its first cell, and only narrows or scales down
+/// when its ink still exceeds `cells + spare`.
+///
+/// # Examples
+///
+/// ```
+/// use cpui_render::CellSpan;
+///
+/// let span = CellSpan::new(1).with_spare(1);
+/// assert_eq!((span.cells, span.spare), (1, 1));
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CellSpan {
+    /// Logical cells the glyph owns (used for centering when it fits).
+    pub cells: usize,
+    /// Extra empty cells to the right that an oversized glyph may borrow before shrinking.
+    pub spare: usize,
+}
+
+impl CellSpan {
+    /// A span of `cells` cells with no spare cells to borrow.
+    pub const fn new(cells: usize) -> Self {
+        Self { cells, spare: 0 }
+    }
+
+    /// Allows an oversized glyph to extend into up to `spare` empty cells to its right.
+    #[must_use]
+    pub const fn with_spare(self, spare: usize) -> Self {
+        Self { spare, ..self }
+    }
+}
+
+impl From<usize> for CellSpan {
+    fn from(cells: usize) -> Self {
+        Self::new(cells)
+    }
+}
+
 impl Frame<'_> {
     /// Draws `c` in `cells` cells of `cell` logical pixels from `x`.
     ///
@@ -52,8 +95,54 @@ impl Frame<'_> {
         color: Color,
         clip: Rect,
     ) {
+        self.cell_char_in(
+            font,
+            (x, baseline),
+            cell,
+            CellSpan::new(cells),
+            c,
+            color,
+            clip,
+        );
+    }
+
+    /// Draws `c` in `span`, allowing an oversized glyph to borrow up to `span.spare` empty cells
+    /// to its right before narrowing or scaling down.
+    ///
+    /// A glyph whose advance fits in `span.cells` ignores `span.spare` and is drawn identically to
+    /// [`Self::cell_char`]. Box drawing and block elements also keep their own `span.cells` width.
+    ///
+    /// When `span.spare > 0`, the caller's `clip` and partial-redraw damage must cover all
+    /// `span.cells + span.spare` cells, and repainting a changed trailing cell should also repaint
+    /// this cell.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # use cpui_render::{CellSpan, Color, Font};
+    /// # cpui_render::doctest::frame(|frame| {
+    /// let clip = frame.bounds();
+    /// let ink = Color::hex(0x18181b);
+    /// let font = Font::mono(14.0);
+    /// let cell = frame.metrics(font).cell;
+    /// // Borrow one trailing empty cell when a symbol is wider than a single cell.
+    /// frame.cell_char_in(font, (10.0, 30.0), cell, CellSpan::new(1).with_spare(1), '★', ink, clip);
+    /// # });
+    /// ```
+    #[allow(clippy::too_many_arguments)]
+    pub fn cell_char_in(
+        &mut self,
+        font: Font,
+        (x, baseline): (f32, f32),
+        cell: f32,
+        span: CellSpan,
+        c: char,
+        color: Color,
+        clip: Rect,
+    ) {
         let (kind, style, size) = font.parts();
-        let width = cell * cells as f32;
+        let width = cell * span.cells as f32;
+        let max_width = cell * span.cells.saturating_add(span.spare) as f32;
         let resolved = self.glyphs.lookup_styled(kind, style, size, c);
         let synthesized = (self.slanted(style, resolved.slot), resolved.widen);
         let found = (resolved.slot, resolved.glyph);
@@ -93,12 +182,97 @@ impl Frame<'_> {
                 synthesized,
                 size,
                 (x, baseline),
-                width,
+                max_width,
+                span.spare > 0,
                 c,
                 found,
                 color,
                 clip,
             );
+        }
+    }
+
+    /// Draws `run` one character per cell of `cell` logical pixels from `x`.
+    ///
+    /// `(x, baseline)` is the left end of the first cell on the baseline. Each character,
+    /// including spaces and controls, takes one cell and is drawn as [`Self::cell_char`] draws
+    /// it in one cell. The font, color, clip, size and baseline are set up once for the run
+    /// instead of once per character. Characters outside ASCII are drawn with [`Self::cell_char`].
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # use cpui_render::{Color, Font};
+    /// # cpui_render::doctest::frame(|frame| {
+    /// let clip = frame.bounds();
+    /// let ink = Color::hex(0x18181b);
+    /// let font = Font::mono(14.0);
+    /// let cell = frame.metrics(font).cell;
+    /// frame.cell_ascii_run(font, (10.0, 30.0), cell, "let x = 1;", ink, clip);
+    /// # });
+    /// ```
+    pub fn cell_ascii_run(
+        &mut self,
+        font: Font,
+        (x, baseline): (f32, f32),
+        cell: f32,
+        run: &str,
+        color: Color,
+        clip: Rect,
+    ) {
+        if run.is_empty() {
+            return;
+        }
+        let faded = self.faded(color);
+        if faded.a <= 0.0 {
+            return;
+        }
+        let (kind, style, size) = font.parts();
+        let shared = self.glyph_run(size, baseline, faded, clip);
+        // The slot-dependent values are reused while the slot stays the same, as it does for
+        // almost every run.
+        let mut cached: Option<(u8, bool, Raster, bool)> = None;
+        for (column, c) in run.chars().enumerate() {
+            let at = (x + column as f32 * cell, baseline);
+            if !c.is_ascii() {
+                self.cell_char(font, at, cell, 1, c, color, clip);
+                continue;
+            }
+            if c.is_ascii_whitespace() || c.is_ascii_control() {
+                continue;
+            }
+            let resolved = self.glyphs.lookup_styled(kind, style, size, c);
+            let (slot, oblique, raster, hinted) = match cached {
+                Some((slot, oblique, raster, hinted)) if slot == resolved.slot => {
+                    (slot, oblique, raster, hinted)
+                }
+                _ => {
+                    let oblique = self.slanted(style, resolved.slot);
+                    let (raster, hinted) = self.glyphs.raster(
+                        resolved.slot,
+                        shared.size_quarters,
+                        self.antialias,
+                        self.opaque,
+                    );
+                    cached = Some((resolved.slot, oblique, raster, hinted));
+                    (resolved.slot, oblique, raster, hinted)
+                }
+            };
+            let synthesized = (oblique, resolved.widen);
+            let found = (slot, resolved.glyph);
+            if resolved.font_advance <= cell {
+                let offset = ((cell - resolved.advance) / 2.0).max(0.0);
+                let whole = self.glyphs.fonts.is_emoji_slot(slot);
+                self.draw_run_glyph(
+                    &shared,
+                    synthesized,
+                    (at.0 + offset, whole),
+                    found,
+                    (raster, hinted),
+                );
+            } else {
+                self.draw_wide_cell_char(synthesized, size, at, cell, false, c, found, color, clip);
+            }
         }
     }
 
@@ -114,6 +288,7 @@ impl Frame<'_> {
         size: f32,
         (x, baseline): (f32, f32),
         width: f32,
+        borrowed: bool,
         c: char,
         (slot, glyph): (u8, u16),
         color: Color,
@@ -133,6 +308,8 @@ impl Frame<'_> {
         }
         let (orig_q, logical) = crate::text::quantize(size);
         let (quarters, size_px) = crate::text::quantize(logical * s);
+        let dark = super::is_light_ink(color);
+        let gamma = &self.gamma[usize::from(dark)];
         let mut key = GlyphKey {
             slot,
             glyph,
@@ -142,12 +319,12 @@ impl Frame<'_> {
             widen,
             squeeze: 0,
             fit: 0,
-            dark: self.dark,
+            dark,
             // Ink is measured the same however text is antialiased.
             raster: Raster::Grayscale,
             hinted: self.hinted(slot, quarters),
         };
-        let Some(measured) = self.glyphs.get(key, size_px, size, self.gamma) else {
+        let Some(measured) = self.glyphs.get(key, size_px, size, gamma) else {
             return;
         };
         let (mut left, mut width_px, mut draw_size) =
@@ -163,7 +340,7 @@ impl Frame<'_> {
                 // The width says how much to take off, but not what slant and soft edges add.
                 key.squeeze = squeeze_for(room, width_px);
                 loop {
-                    let Some(narrowed) = self.glyphs.get(key, size_px, size, self.gamma) else {
+                    let Some(narrowed) = self.glyphs.get(key, size_px, size, gamma) else {
                         return;
                     };
                     (left, width_px) = (i32::from(narrowed.left), i32::from(narrowed.width));
@@ -181,7 +358,7 @@ impl Frame<'_> {
                     draw_size = q as f32 / 4.0;
                     let (quarters, size_px) = crate::text::quantize(draw_size * s);
                     (key.size, key.hinted) = (quarters, self.hinted(slot, quarters));
-                    let Some(scaled) = self.glyphs.get(key, size_px, size, self.gamma) else {
+                    let Some(scaled) = self.glyphs.get(key, size_px, size, gamma) else {
                         return;
                     };
                     (left, width_px) = (i32::from(scaled.left), i32::from(scaled.width));
@@ -198,7 +375,13 @@ impl Frame<'_> {
                     draw_baseline = (pixel_round(baseline * s) + shift) as f32 / s;
                 }
             }
-            let target = cell_x0 + (room - width_px) / 2;
+            let target = if borrowed && width_px <= room && key.squeeze == 0 && draw_size == size {
+                // Keep a borrowed full-size glyph anchored to its first cell instead of centering
+                // it across the borrowed trailing cells.
+                ink_x0.clamp(cell_x0, cell_x0 + room - width_px)
+            } else {
+                cell_x0 + (room - width_px) / 2
+            };
             // Whole physical pixel pen position snaps to subpixel 0 in `draw_glyph`, which reuses
             // the measured cache entry for grayscale text.
             ((target - left) as f32 / s, draw_baseline)

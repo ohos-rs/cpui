@@ -20,6 +20,7 @@ pub(super) type Cache = FastMap<u64, Shaped>;
 pub(super) struct Shaped {
     slot: u8,
     optical: i16,
+    features: u16,
     run: Box<str>,
     ligated: Option<Rc<Ligated>>,
 }
@@ -55,9 +56,12 @@ impl GlyphCache {
         let slot = slot?;
         self.fonts.face(slot)?;
         let optical = self.optical(slot, size);
-        let key = self.ligated[0].hasher().hash_one((slot, optical, run));
-        let same =
-            |shaped: &Shaped| (shaped.slot, shaped.optical, &*shaped.run) == (slot, optical, run);
+        let features = self.fonts.feature_id(kind);
+        let key = self.ligated[0].hasher().hash_one((slot, optical, features, run));
+        let same = |shaped: &Shaped| {
+            (shaped.slot, shaped.optical, shaped.features, &*shaped.run)
+                == (slot, optical, features, run)
+        };
         if let Some(found) = self.ligated[0].get(&key).filter(|found| same(found)) {
             return found.ligated.clone();
         }
@@ -73,8 +77,9 @@ impl GlyphCache {
                 Shaped {
                     slot,
                     optical,
+                    features,
                     run: run.into(),
-                    ligated: self.ligate(slot, optical, run, &plain).map(Rc::new),
+                    ligated: self.ligate(slot, optical, features, run, &plain).map(Rc::new),
                 }
             }
         };
@@ -84,8 +89,16 @@ impl GlyphCache {
     }
 
     /// Shapes `run` with the font of `slot`; `None` if it gives the per-character glyphs `plain`.
-    fn ligate(&mut self, slot: u8, optical: i16, run: &str, plain: &[u16]) -> Option<Ligated> {
+    fn ligate(
+        &mut self,
+        slot: u8,
+        optical: i16,
+        features: u16,
+        run: &str,
+        plain: &[u16],
+    ) -> Option<Ligated> {
         let face = self.fonts.face(slot)?;
+        let extra = self.fonts.feature_list(features);
         // Clusters give byte offsets; glyphs keep character indices.
         let starts: Vec<usize> = run.char_indices().map(|(at, _)| at).collect();
         // Programming fonts implement their ligatures with `calt` and `liga`.
@@ -97,13 +110,21 @@ impl GlyphCache {
             ligatures: true,
             tabular: false,
             kerning: true,
+            features,
         };
         let mut glyphs = Vec::with_capacity(plain.len());
         let scale = 1.0 / face.units_per_em();
-        self.shaper.shape(&face.at(optical), settings, run, scale, |source, shaped| {
-            let at = starts.partition_point(|&start| start < source.start as usize);
-            glyphs.extend(shaped.iter().map(|&(id, x, y, _)| (at, id, x, y)));
-        });
+        self.shaper.shape(
+            &face.at(optical),
+            settings,
+            extra,
+            run,
+            scale,
+            |source, shaped| {
+                let at = starts.partition_point(|&start| start < source.start as usize);
+                glyphs.extend(shaped.iter().map(|&(id, x, y, _)| (at, id, x, y)));
+            },
+        );
         let same = glyphs.iter().map(|g| g.1).eq(plain.iter().copied());
         (!same && !glyphs.is_empty()).then_some(Ligated { slot, glyphs })
     }

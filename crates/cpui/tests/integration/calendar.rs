@@ -574,3 +574,22 @@ fn a_locale_that_counts_to_12_adds_the_morning_or_afternoon() {
         assert_eq!(harness.app.time, Time::new(15, 30), "{keys}");
     }
 }
+
+#[test]
+fn a_time_input_without_steppers_keeps_typing_and_arrow_stepping() {
+    struct Compact(Option<Time>);
+    impl App for Compact {
+        fn ui(&mut self, ui: &mut Ui<'_>) {
+            ui.time_input(&mut self.0).step(15).no_steppers();
+        }
+    }
+    let mut harness = window(Compact(None));
+    harness.ctx.set_locale(Locale::zh_cn());
+    harness.frame();
+    assert!(harness.all(Role::Button).is_empty());
+    harness.key(Key::Tab);
+    typed(&mut harness, "0930");
+    assert_eq!(harness.app.0, Time::new(9, 30));
+    harness.key(Key::Up);
+    assert_eq!(harness.app.0, Time::new(9, 45));
+}

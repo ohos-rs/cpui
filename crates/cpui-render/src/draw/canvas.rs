@@ -367,6 +367,32 @@ impl Falloff {
     }
 }
 
+/// Pixel coverage (`0..=255`) inside `area` rounded by corner radius `r`, at physical pixel
+/// `(x, y)`.
+///
+/// Pixels strictly inside or outside the corner arc exit after a single center check; pixels
+/// straddling the boundary use 2×2 sub-pixel SDF averaging so small radii (`2–4 px`) stay smooth
+/// and symmetric across fills, clips, gradients, and restored corners.
+#[inline(always)]
+pub(super) fn rounded_coverage(area: IRect, r: f32, x: i32, y: i32) -> u32 {
+    let (fx, fy) = (x as f32, y as f32);
+    let d = rounded_distance(area, r, fx + 0.5, fy + 0.5);
+    if d <= -0.75 {
+        return 255;
+    }
+    if d >= 0.75 {
+        return 0;
+    }
+    let mut sum = 0.0f32;
+    for oy in [0.25, 0.75] {
+        for ox in [0.25, 0.75] {
+            let sd = rounded_distance(area, r, fx + ox, fy + oy);
+            sum += (0.5 - 2.0 * sd).clamp(0.0, 1.0);
+        }
+    }
+    (sum * (255.0 / 4.0) + 0.5) as u32
+}
+
 /// Signed distance to the rounded rectangle's edge, negative inside.
 #[inline(always)]
 fn rounded_distance(area: IRect, r: f32, px: f32, py: f32) -> f32 {
@@ -753,13 +779,13 @@ impl Canvas<'_> {
 
                 for (start, part) in [(a, left), (mid1, right)] {
                     for (i, p) in part.iter_mut().enumerate() {
-                        let px = (start + i as i32) as f32 + 0.5;
+                        let x = start + i as i32;
+                        let px = x as f32 + 0.5;
                         let r = corner_radius(radii, px < center.0, py < center.1);
-                        let d = rounded_distance(area, r, px, py);
-                        let cov = ((0.5 - d).clamp(0.0, 1.0) * 255.0) as u32;
+                        let cov = rounded_coverage(area, r, x, y);
 
                         if cov > 0 {
-                            let color = tint.map_or(color, |t| t.at(start + i as i32, y));
+                            let color = tint.map_or(color, |t| t.at(x, y));
                             *p = if alpha {
                                 blend_alpha(*p, color, cov)
                             } else {
@@ -809,15 +835,12 @@ impl Canvas<'_> {
             };
 
             for y in v.y0..v.y1 {
-                let py = y as f32 + 0.5;
-
                 for (i, p) in self.span(y, v.x0, v.x1).iter_mut().enumerate() {
-                    let px = (v.x0 + i as i32) as f32 + 0.5;
-                    let d = rounded_distance(area, r, px, py);
-                    let cov = ((0.5 + d).clamp(0.0, 1.0) * 255.0) as u32;
+                    let x = v.x0 + i as i32;
+                    let cov = 255 - rounded_coverage(area, r, x, y);
 
                     if cov > 0 {
-                        let color = tint.map_or(color, |t| t.at(v.x0 + i as i32, y));
+                        let color = tint.map_or(color, |t| t.at(x, y));
                         *p = if ALPHA {
                             blend_alpha(*p, color, cov)
                         } else {
@@ -842,11 +865,9 @@ impl Canvas<'_> {
         let mut saved = saved.iter();
         for (tile, r) in tiles.into_iter().zip(radii) {
             for y in tile.y0..tile.y1 {
-                let py = y as f32 + 0.5;
                 let row = self.span(y, tile.x0, tile.x1).iter_mut().zip(saved.by_ref());
                 for (x, (p, &backdrop)) in (tile.x0..).zip(row) {
-                    let d = rounded_distance(area, r, x as f32 + 0.5, py);
-                    match ((0.5 - d).clamp(0.0, 1.0) * 255.0) as u32 {
+                    match rounded_coverage(area, r, x, y) {
                         0 => *p = backdrop,
                         255 => {}
                         cov if alpha => *p = mix_premul(backdrop, *p, cov),
@@ -990,25 +1011,14 @@ impl Canvas<'_> {
 
         for y in v.y0..v.y1 {
             let src = (y - area.y0) as usize * w + (v.x0 - area.x0) as usize;
-            let pixels = self.row(y, v).iter_mut().zip(&data[src..src + cols]);
+            let mask = &data[src..src + cols];
+            let row = self.row(y, v);
 
-            if opacity == 255 {
-                for (p, &m) in pixels {
-                    *p = if alpha {
-                        mix_alpha(*p, color, u32::from(m))
-                    } else {
-                        mix(*p, color, u32::from(m))
-                    };
-                }
-            } else {
-                for (p, &m) in pixels {
-                    let sa = div255(opacity * u32::from(m));
-                    *p = if alpha {
-                        mix_alpha(*p, color, sa)
-                    } else {
-                        mix(*p, color, sa)
-                    };
-                }
+            match (alpha, opacity == 255) {
+                (false, true) => wide::mix_mask(row, mask, color),
+                (true, true) => wide::mix_mask_alpha(row, mask, color),
+                (false, false) => wide::mix_mask_opacity(row, mask, color, opacity),
+                (true, false) => wide::mix_mask_opacity_alpha(row, mask, color, opacity),
             }
         }
     }

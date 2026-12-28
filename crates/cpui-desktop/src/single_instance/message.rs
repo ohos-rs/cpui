@@ -1,5 +1,6 @@
-//! What a second launch hands to the first: its working directory and arguments, framed so that
-//! the first can tell a message from anything else that reaches its door.
+//! What a second launch hands to the first: its working directory, arguments and the token the
+//! desktop gave it to raise a window, framed so that the first can tell a message from anything
+//! else that reaches its door.
 
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
@@ -9,16 +10,17 @@ use crate::{Activation, Error};
 /// The most a message may carry, header excluded. A command line is far shorter.
 pub(super) const MAX_BODY: usize = 4 << 20;
 /// The first bytes of a message: what it is, and the version of its layout.
-const MAGIC: [u8; 4] = *b"CPI\x01";
+const MAGIC: [u8; 4] = *b"CPI\x02";
 /// Bytes of the header: the magic and the length of the body.
 pub(super) const HEADER: usize = 8;
 /// What the first instance answers once it holds the message.
 pub(super) const ACK: u8 = 0x06;
 
-/// Frames `cwd` and `args`: the header, then each as a length and its bytes, the working
-/// directory first.
-pub(super) fn encode(cwd: &Path, args: &[OsString]) -> Result<Vec<u8>, Error> {
+/// Frames `token`, `cwd` and `args`: the header, then each as a length and its bytes, the token,
+/// empty if none, first and the working directory next.
+pub(super) fn encode(token: Option<&str>, cwd: &Path, args: &[OsString]) -> Result<Vec<u8>, Error> {
     let mut body = Vec::new();
+    push(&mut body, token.unwrap_or_default().as_bytes());
     push(&mut body, &to_bytes(cwd.as_os_str()));
     for arg in args {
         push(&mut body, &to_bytes(arg));
@@ -46,12 +48,17 @@ pub(super) fn body_len(header: &[u8; HEADER]) -> Option<usize> {
 /// The activation a body holds, or `None` if it is cut short or has bytes left over.
 pub(super) fn decode(body: &[u8]) -> Option<Activation> {
     let mut rest = body;
+    let token = String::from_utf8(take(&mut rest)?.to_vec()).ok()?;
     let cwd = PathBuf::from(from_bytes(take(&mut rest)?)?);
     let mut args = Vec::new();
     while !rest.is_empty() {
         args.push(from_bytes(take(&mut rest)?)?);
     }
-    Some(Activation { args, cwd })
+    Some(Activation {
+        args,
+        cwd,
+        token: (!token.is_empty()).then_some(token),
+    })
 }
 
 fn push(body: &mut Vec<u8>, bytes: &[u8]) {

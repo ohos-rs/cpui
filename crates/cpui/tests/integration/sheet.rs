@@ -1,5 +1,7 @@
 //! Sheets: a modal panel along an edge of the window, opened and closed as a dialog is.
 
+use std::time::Duration;
+
 use crate::common::sized;
 
 use cpui::accesskit::Role;
@@ -85,7 +87,9 @@ fn what_is_under_an_open_sheet_takes_no_clicks() {
     harness.frame();
     assert!(is_open(&harness));
     // The button that opened it is under the scrim: the click closes the sheet, and does not
-    // open it again.
+    // open it again. It comes after the double click that would have opened it, so that it
+    // stands on its own.
+    harness.advance(Duration::from_millis(600));
     harness.click_at(trigger);
     harness.frame();
     assert!(!is_open(&harness));

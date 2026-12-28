@@ -64,6 +64,76 @@ fn hebrew_runs_right_to_left_inside_a_latin_line() {
 }
 
 #[test]
+fn a_row_keeps_the_order_its_paragraph_gives_it() {
+    let r = renderer();
+    let fonts = r.font_system();
+    // A row of a right-to-left paragraph: the bracket that opens the Latin word stays before it,
+    // as the whole paragraph places it. Shaped on its own, the row takes the paragraph's
+    // direction, and the bracket trails the word on its other side.
+    let text = "שלום abc (def)";
+    let dir = Direction::Rtl;
+    let row = text.find("(def)").unwrap()..text.len();
+    let (open, close) = (text.find('(').unwrap(), text.find(')').unwrap());
+    let in_context = |at| fonts.caret_x_row(FACE, text, row.clone(), dir, at);
+    assert!(in_context(open) < in_context(close));
+    let alone = |at: usize| fonts.caret_x(FACE, &text[row.clone()], dir, at - row.start);
+    assert!(alone(open) > alone(close));
+    // The row is as wide as it is drawn, and hit testing places its left edge at its first byte.
+    let width = fonts.measure_row(FACE, text, row.clone(), dir);
+    assert!((width - in_context(row.end)).abs() < 0.01);
+    assert_eq!(
+        fonts.index_at_row(FACE, text, row.clone(), dir, 0.0),
+        row.start
+    );
+}
+
+#[test]
+fn reusing_a_buffer_for_another_paragraph_does_not_reuse_its_bidi_levels() {
+    let mut r = renderer();
+    let dir = Direction::Rtl;
+    let mut buf = String::from("a שלום bcd");
+    let expected = renderer().font_system().caret_x_row(FACE, "אבגדהוז", 0..12, dir, 2);
+    // Measure two equal-length paragraphs through the same buffer without advancing the frame.
+    let _ = r.font_system().measure_row(FACE, &buf, 0..12, dir);
+    let ptr = buf.as_ptr();
+    buf.clear();
+    buf.push_str("אבגדהוז");
+    assert_eq!(buf.as_ptr(), ptr);
+    let caret = r.font_system().caret_x_row(FACE, &buf, 0..12, dir, 2);
+    assert!((caret - expected).abs() < 0.01);
+
+    // Equal-length paragraphs with the same row bytes must still resolve their own levels.
+    buf.clear();
+    buf.push_str("abcdef (g)");
+    assert_eq!(buf.as_ptr(), ptr);
+    let open = buf.find('(').unwrap();
+    let close = buf.find(')').unwrap();
+    assert!(
+        r.font_system().caret_x_row(FACE, &buf, open..buf.len(), dir, open)
+            < r.font_system().caret_x_row(FACE, &buf, open..buf.len(), dir, close)
+    );
+    buf.clear();
+    buf.push_str("אבג (g)");
+    assert_eq!(buf.as_ptr(), ptr);
+    assert!(
+        r.font_system().caret_x_row(FACE, &buf, open..buf.len(), dir, open)
+            > r.font_system().caret_x_row(FACE, &buf, open..buf.len(), dir, close)
+    );
+
+    // Same inside a single frame, where `Bidi::new_frame` has not run between calls.
+    buf.clear();
+    buf.push_str("a שלום bcd");
+    r.draw(|frame| {
+        let clip = frame.bounds();
+        frame.text_row(FACE, (0.0, 20.0), (&buf, 0..12), dir, Color::hex(0), clip);
+        buf.clear();
+        buf.push_str("אבגדהוז");
+        assert_eq!(buf.as_ptr(), ptr);
+        frame.text_row(FACE, (0.0, 20.0), (&buf, 0..12), dir, Color::hex(0), clip);
+    });
+}
+
+#[test]
 fn the_caret_starts_at_the_right_of_a_right_to_left_paragraph() {
     let r = renderer();
     let text = "אבג";
@@ -390,8 +460,9 @@ fn word_shaping_preserves_context_sensitive_pieces() {
             ligatures: true,
             tabular: false,
             kerning: true,
+            features: 0,
         };
-        let whole = shape_clusters(&mut reference, face, settings, 20.0, text);
+        let whole = shape_clusters(&mut reference, face, settings, &[], 20.0, text);
         cache.place_clusters(&mut expected, &whole, (0, *slot, rtl), (1.0, 0.0));
         assert_eq!(actual.width, expected.pen, "{text:?}");
         assert_eq!(actual.glyphs, expected.line.glyphs, "{text:?}");

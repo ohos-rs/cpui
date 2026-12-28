@@ -12,6 +12,7 @@ use std::time::SystemTime;
 use skrifa::font::InstanceBuilder;
 use skrifa::font::attribute::Style;
 use skrifa::raw::FileRef;
+use skrifa::raw::TableProvider as _;
 use skrifa::raw::types::{F2Dot14, NameId};
 use skrifa::{Font, Tag};
 
@@ -242,6 +243,23 @@ pub(crate) fn name(font: &Font, id: NameId) -> Option<String> {
     Some(name.name().chars().collect())
 }
 
+/// Every name `id` of `font`, in each language it is given in.
+#[cfg(any(not(target_vendor = "apple"), test))]
+pub(crate) fn names(font: &Font, id: NameId) -> Vec<String> {
+    let Some(name) = font.names().get(id) else {
+        return Vec::new();
+    };
+    let mut found = Vec::new();
+    for localized in name.iter() {
+        let text: String = localized.name().chars().collect();
+        let text = text.trim();
+        if !text.is_empty() {
+            found.push(text.to_owned());
+        }
+    }
+    found
+}
+
 /// The typographic family name of `font`, which groups all weights, else its family name.
 pub(crate) fn family(font: &Font) -> Option<String> {
     name(font, NameId::TYPOGRAPHIC_FAMILY_NAME).or_else(|| name(font, NameId::FAMILY_NAME))
@@ -321,6 +339,19 @@ pub(crate) struct Selected {
     /// The glyphs live only in `SYSTEM_GLYPH_TABLE` (the `hvgl` table), so the system must provide
     /// the outlines.
     pub system: bool,
+}
+
+/// Returns whether the font `file` names opens and draws emoji in color: it has color glyphs
+/// (`COLR`, `CBDT` or `sbix`) and `😀` or, as a font of flags alone does, a regional indicator.
+pub(super) fn is_color_emoji(file: &FontFile) -> bool {
+    let data = load(&file.path);
+    let selected = data.and_then(|data| select(&data, file.postscript.as_deref(), file.index));
+    selected.is_some_and(|selected| {
+        let font = &selected.font;
+        let tables = font.tables();
+        (tables.colr().is_ok() || tables.cbdt().is_ok() || tables.sbix().is_ok())
+            && ['😀', '\u{1f1e6}'].into_iter().any(|c| glyph(font, c) != 0)
+    })
 }
 
 /// Returns whether the font `file` names opens and has `c`.

@@ -140,6 +140,59 @@ fn widgets_span_columns_of_a_grid() {
 }
 
 #[test]
+fn grid_col_and_row_weights_size_widgets() {
+    #[derive(Default)]
+    struct Weighted {
+        fixed: [Rect; 5],
+        fit: [Rect; 4],
+    }
+    impl App for Weighted {
+        fn ui(&mut self, ui: &mut Ui<'_>) {
+            ui.column().children(|ui| {
+                // Definite height: 0.0 falls back to 1.0 -> columns [100, 200, 100], rows [100, 200].
+                ui.grid_cols(3)
+                    .w(420)
+                    .h(310)
+                    .gap(10)
+                    .col_weights(&[1.0, 2.0, 0.0])
+                    .row_weights(&[1.0, 2.0])
+                    .children(|ui| {
+                        self.fixed[0] = ui.column().children_with_response(|_| {}).1.rect();
+                        self.fixed[1] = ui.column().h(30).children_with_response(|_| {}).1.rect();
+                        self.fixed[2] = ui.column().children_with_response(|_| {}).1.rect();
+                        self.fixed[3] = ui.column().children_with_response(|_| {}).1.rect();
+                        self.fixed[4] =
+                            ui.column().col_span(2).children_with_response(|_| {}).1.rect();
+                    });
+                // Content-sized height ignores row_weights; NaN and omitted weights default to 1.0.
+                ui.grid_cols(3)
+                    .w(420)
+                    .gap(10)
+                    .col_weights(&[f32::NAN, 2.0])
+                    .row_weights(&[1.0, 5.0])
+                    .children(|ui| {
+                        self.fit[0] = ui.column().h(20).children_with_response(|_| {}).1.rect();
+                        self.fit[1] = ui.column().h(20).children_with_response(|_| {}).1.rect();
+                        self.fit[2] = ui.column().h(20).children_with_response(|_| {}).1.rect();
+                        self.fit[3] = ui.column().h(25).children_with_response(|_| {}).1.rect();
+                    });
+            });
+        }
+    }
+    let mut harness = window(Weighted::default());
+    harness.frame();
+    let f = harness.app.fixed;
+    assert_eq!((f[0].w, f[1].w, f[2].w), (100.0, 200.0, 100.0));
+    assert_eq!(
+        (f[0].h, f[1].h, f[3].y, f[4].w, f[4].h),
+        (100.0, 30.0, 110.0, 310.0, 200.0)
+    );
+    let fit = harness.app.fit;
+    assert_eq!((fit[0].w, fit[1].w, fit[2].w), (100.0, 200.0, 100.0));
+    assert_eq!((fit[0].h, fit[3].h), (20.0, 25.0));
+}
+
+#[test]
 fn an_offset_pushes_a_badge_out_of_the_corner() {
     let mut harness = window(More::default());
     harness.frame();

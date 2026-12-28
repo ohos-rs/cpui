@@ -3,7 +3,7 @@
 
 #![allow(unsafe_code)]
 
-use super::{Falloff, lerp, lerp_alpha, mix, mix_alpha};
+use super::{Falloff, div255, lerp, lerp_alpha, mix, mix_alpha};
 
 /// Defines a span function in both builds.
 macro_rules! wide {
@@ -134,6 +134,42 @@ wide! {
     fn lerp_onto_alpha(row: &mut [u32], top: &[u32], a: u32) {
         for (p, &t) in row.iter_mut().zip(top) {
             *p = lerp_alpha(*p, t, a);
+        }
+    }
+}
+
+wide! {
+    /// [`mix`]es `color` into `row` by each pixel's 8-bit `mask` coverage.
+    fn mix_mask(row: &mut [u32], mask: &[u8], color: u32) {
+        for (p, &m) in row.iter_mut().zip(mask) {
+            *p = mix(*p, color, u32::from(m));
+        }
+    }
+}
+
+wide! {
+    /// [`mix_alpha`]s `color` into `row` by each pixel's 8-bit `mask` coverage.
+    fn mix_mask_alpha(row: &mut [u32], mask: &[u8], color: u32) {
+        for (p, &m) in row.iter_mut().zip(mask) {
+            *p = mix_alpha(*p, color, u32::from(m));
+        }
+    }
+}
+
+wide! {
+    /// [`mix`]es `color` into `row` by each pixel's 8-bit `mask` coverage scaled by `opacity`.
+    fn mix_mask_opacity(row: &mut [u32], mask: &[u8], color: u32, opacity: u32) {
+        for (p, &m) in row.iter_mut().zip(mask) {
+            *p = mix(*p, color, div255(opacity * u32::from(m)));
+        }
+    }
+}
+
+wide! {
+    /// [`mix_alpha`]s `color` into `row` by each pixel's 8-bit `mask` coverage scaled by `opacity`.
+    fn mix_mask_opacity_alpha(row: &mut [u32], mask: &[u8], color: u32, opacity: u32) {
+        for (p, &m) in row.iter_mut().zip(mask) {
+            *p = mix_alpha(*p, color, div255(opacity * u32::from(m)));
         }
     }
 }

@@ -83,3 +83,23 @@ fn the_edges_resize_the_panel_down_to_its_minimum() {
     harness.key(Key::Right);
     assert_eq!(harness.app.size.0, 176.0);
 }
+
+/// A panel against the right margin stays against it when the window narrows by a pixel.
+#[test]
+fn a_panel_at_the_edge_stays_against_it_when_the_window_shrinks() {
+    let mut harness = sized(
+        Page {
+            at: (396.0, 80.0),
+            size: (200.0, 120.0),
+            open: true,
+            viewport: None,
+        },
+        600.0,
+        400.0,
+    );
+    let left =
+        |harness: &Harness<Page>| harness.get(Role::Dialog, "Layers").node.bounds().unwrap().x0;
+    assert_eq!(left(&harness), 396.0);
+    harness.resize(599.0, 400.0);
+    assert_eq!(left(&harness), 395.0);
+}
