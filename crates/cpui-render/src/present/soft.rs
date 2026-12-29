@@ -216,10 +216,15 @@ impl Presenter {
             )
         };
         #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
-        let banded = self
-            .wire
-            .as_mut()
-            .is_some_and(|wire| wire.present(&buffer[..], self.width, self.height));
+        let banded = self.wire.as_mut().is_some_and(|wire| {
+            // softbuffer 0.4.8 不再为 Buffer 实现切片索引；复用绘制阶段的 Pixel → u32
+            // 转换，把完整帧交给 X11 分带发送路径，避免 Linux nightly 因 OHOS 分支改动而无法编译。
+            let pixels = buffer.pixels();
+            // SAFETY: softbuffer::Pixel 与渲染器使用的 u32 共享四字节对齐和本机端序布局。
+            let pixels =
+                unsafe { std::slice::from_raw_parts(pixels.as_ptr().cast::<u32>(), pixels.len()) };
+            wire.present(pixels, self.width, self.height)
+        });
         #[cfg(not(all(target_os = "linux", not(target_env = "ohos"))))]
         let banded = false;
         if !banded {
